@@ -71,4 +71,16 @@ This record complements, and does not replace, the mandatory commit trailers and
 - **Validation:** installed the declared `grpcio-health-checking==1.71.0` dependency into the ignored local environment. `.venv/bin/python -m pytest -q` passed 175 tests without skips, including real loopback health-protocol checks; existing dependency warnings remain. Compose and whitespace checks passed during implementation. Live Docker deployment, database readiness, and Bruno execution remain unverified.
 - **Human review:** pending; no commit, push, or deployment was performed.
 
+## 2026-12-09 — GitHub Actions CI for existing checks
+
+- **AI-assisted:** yes.
+- **Provider/model:** Anthropic Claude Opus 5.5 (`claude-opus-5-5`).
+- **Scope:** `.github/workflows/ci.yml`, the "Continuous integration" section of `docs/development.md`, and this record.
+- **Assistance:** added a CI workflow that installs the declared Identity and Gateway development requirements on Python 3.12 and runs the existing pytest suite, plus a Compose configuration validation job. No formatting, linting, type-checking, or live integration jobs were added.
+- **Validation:** in a fresh Python 3.12 environment using the workflow's install command, `python -m pytest -q` passed 175 tests on this branch; `docker compose -f infra/compose.yaml config --quiet` and `git --no-pager diff --check` passed. The workflow itself has not yet run on GitHub.
+- **Git operations:** created `ci/github-actions` from `develop` and committed at the user's request; no push.
+- **Human review:** pending.
+
+For commits containing Claude Opus 5.5 assistance, use `AI-Assisted: yes`, `AI-Model: Anthropic Claude Opus 5.5`, and `Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>`.
+
 For commits containing this model's assistance, use `AI-Assisted: yes`, `AI-Model: OpenAI GPT-6.1-Sol`, and `Co-authored-by: OpenAI GPT-6.1-Sol <openai-gpt-6.1-sol@contributors.invalid>`. The non-deliverable address identifies the model for provenance; it is not a verified provider account.

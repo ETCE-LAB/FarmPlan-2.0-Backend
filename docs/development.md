@@ -105,6 +105,15 @@ Dependency installation uses PyPI and may access the network. `.venv` and genera
 
 Farm/Field now have dedicated tests under `services/farm-service/tests`, including loopback gRPC against JSON storage; these do not replace live PostgreSQL integration tests. This invocation cannot establish domain coverage for the health placeholders or the unimplemented worker.
 
+### Continuous integration
+
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on every push and on pull requests targeting `develop` or `main`. It contains two jobs:
+
+- **Python tests:** installs Python 3.12 (matching the `python:3.12-slim` service images), installs the Identity and Gateway development requirements, and runs `python -m pytest -q`.
+- **Compose configuration:** runs `docker compose -f infra/compose.yaml config --quiet`.
+
+CI therefore covers the same unit/double-based suite described above; it does not start PostgreSQL, the Compose stack, or gateway-to-service acceptance tests. Formatting, linting, type checks, Conventional Commit/AI-trailer validation, and branch protection are not yet part of CI.
+
 ## Workflows not yet available
 
 There is currently no verified startup command for an outbox worker, no outbox migration, and no domain end-to-end invocation for Planning, Analysis, or Media. Add such commands only after implementation and verification; see the [roadmap](roadmap.md).
