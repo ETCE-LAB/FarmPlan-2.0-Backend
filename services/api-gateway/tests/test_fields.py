@@ -234,3 +234,51 @@ def test_field_upstream_error_envelope(setup,monkeypatch,code,status):
     response = client.get(BASE,headers=HEADERS)
     assert response.status_code == status
     assert set(response.json()) == {"error"}
+
+
+TREELINES = {"orientationDeg": 45, "rowSpacingM": 12.5, "edgeBufferM": 2, "inRowSpacingM": 0.5, "showOnMap": False}
+
+
+def test_treeline_options_round_trip_and_clear(setup):
+    client, _, _ = setup
+    data = create(client)
+    assert data["treelineOptions"] is None
+    path = f'/api/v1/fields/{data["id"]}'
+    changed = client.patch(path, headers=HEADERS, json={"treelineOptions": TREELINES})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["treelineOptions"] == TREELINES
+    assert client.get(path, headers=HEADERS).json()["treelineOptions"] == TREELINES
+    assert client.patch(path, headers=HEADERS, json={"soilPh": 7}).json()["treelineOptions"] == TREELINES
+    assert client.patch(path, headers=HEADERS, json={"treelineOptions": None}).json()["treelineOptions"] is None
+    assert create(client, dict(payload(), treelineOptions=TREELINES))["treelineOptions"] == TREELINES
+
+
+def test_treeline_options_patch_on_record_stored_before_the_property(setup):
+    client, service, _ = setup
+    data = create(client)
+    stored = next(f for f in service.pool.fields.values() if f["id"] == data["id"])
+    del stored["treelineOptions"]
+    path = f'/api/v1/fields/{data["id"]}'
+    assert client.get(path, headers=HEADERS).json()["treelineOptions"] is None
+    changed = client.patch(path, headers=HEADERS, json={"treelineOptions": TREELINES})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["treelineOptions"] == TREELINES
+
+
+@pytest.mark.parametrize("options", [
+    {**TREELINES, "orientationDeg": 180},
+    {**TREELINES, "orientationDeg": -1},
+    {**TREELINES, "rowSpacingM": 0.5},
+    {**TREELINES, "edgeBufferM": 51},
+    {**TREELINES, "inRowSpacingM": 0.1},
+    {**TREELINES, "showOnMap": 1},
+    {**TREELINES, "rowSpacingM": True},
+    {**TREELINES, "extra": 1},
+    {k: v for k, v in TREELINES.items() if k != "showOnMap"},
+])
+def test_treeline_options_rejection_preserves_state(setup, options):
+    client, _, _ = setup
+    data = create(client)
+    path = f'/api/v1/fields/{data["id"]}'
+    assert client.patch(path, headers=HEADERS, json={"treelineOptions": options}).status_code == 422
+    assert client.get(path, headers=HEADERS).json() == data
