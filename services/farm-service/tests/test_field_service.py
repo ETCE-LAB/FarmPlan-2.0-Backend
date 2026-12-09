@@ -182,3 +182,20 @@ def test_sql_adapter_transaction_control_and_bulk_rollback():
         await call("delete",field_id=item["id"])
         assert (await call("list"))["total"] == 1
     asyncio.run(scenario())
+
+
+def test_service_accepts_treeline_options_at_range_limits():
+    options = {"orientationDeg": 179, "rowSpacingM": 100, "edgeBufferM": 0, "inRowSpacingM": 0.2, "showOnMap": True}
+    assert field_data(dict(name="T", geometry=GEOMETRY, treelineOptions=options))["treelineOptions"] == options
+    assert field_data(dict(name="T", geometry=GEOMETRY))["treelineOptions"] is None
+
+
+@pytest.mark.parametrize("options", [
+    {"orientationDeg": float("nan"), "rowSpacingM": 12, "edgeBufferM": 2, "inRowSpacingM": 2, "showOnMap": True},
+    {"orientationDeg": 90, "rowSpacingM": 12, "edgeBufferM": 2, "inRowSpacingM": 2, "showOnMap": "yes"},
+    {"orientationDeg": 90, "rowSpacingM": 12, "edgeBufferM": 2, "inRowSpacingM": 0, "showOnMap": True},
+    [90, 12, 2, 2, True],
+])
+def test_service_rejects_invalid_treeline_options(options):
+    with pytest.raises(Invalid):
+        field_data(dict(name="T", geometry=GEOMETRY, treelineOptions=options))

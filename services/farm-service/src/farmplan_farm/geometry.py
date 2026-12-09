@@ -54,11 +54,30 @@ def metrics(geom):
     return abs(area), perimeter
 
 
+FIELD_KEYS = frozenset({"name", "geometry", "excludedZones", "soilType", "soilPh", "cropType", "irrigation", "autoSpacing", "treelineOptions"})
+
+TREELINE_RANGES = {"orientationDeg": (0, 179), "rowSpacingM": (1, 100), "edgeBufferM": (0, 50), "inRowSpacingM": (0.2, 50)}
+
+
+def treeline_options(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {*TREELINE_RANGES, "showOnMap"}:
+        raise Invalid("treelineOptions", message="Expected orientationDeg, rowSpacingM, edgeBufferM, inRowSpacingM, and showOnMap.")
+    for key, (low, high) in TREELINE_RANGES.items():
+        v = value[key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not low <= v <= high:
+            raise Invalid(f"treelineOptions.{key}")
+    if not isinstance(value["showOnMap"], bool):
+        raise Invalid("treelineOptions.showOnMap")
+    return dict(value)
+
+
 def field_data(data, boundary=None):
-    allowed = {"name", "geometry", "excludedZones", "soilType", "soilPh", "cropType", "irrigation", "autoSpacing"}
-    if not isinstance(data, dict) or set(data) - allowed or not {"name", "geometry"} <= set(data):
+    if not isinstance(data, dict) or set(data) - FIELD_KEYS or not {"name", "geometry"} <= set(data):
         raise Invalid("body")
-    result = {"excludedZones": None, "soilType": None, "soilPh": None, "cropType": None, "irrigation": "none", "autoSpacing": False, **data}
+    result = {"excludedZones": None, "soilType": None, "soilPh": None, "cropType": None, "irrigation": "none", "autoSpacing": False, "treelineOptions": None, **data}
+    result["treelineOptions"] = treeline_options(result["treelineOptions"])
     for key in ("name", "soilType", "cropType"):
         v = result[key]
         if (key == "name" or v is not None) and (not isinstance(v, str) or not v.strip() or len(v) > 120):

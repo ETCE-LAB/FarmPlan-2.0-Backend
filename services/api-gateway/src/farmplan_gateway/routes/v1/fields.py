@@ -24,6 +24,16 @@ class MultiPolygon(BaseModel):
     coordinates: list[list[list[Position]]] = Field(min_length=1, max_length=100)
 
 
+class TreelineOptions(BaseModel):
+    """Persisted treeline preview settings; Farm re-validates the same ranges."""
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    orientationDeg: Number = Field(ge=0, le=179)
+    rowSpacingM: Number = Field(ge=1, le=100)
+    edgeBufferM: Number = Field(ge=0, le=50)
+    inRowSpacingM: Number = Field(ge=0.2, le=50)
+    showOnMap: StrictBool
+
+
 class FieldCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     name: str = Field(min_length=1, max_length=120)
@@ -34,6 +44,7 @@ class FieldCreate(BaseModel):
     cropType: str | None = Field(default=None, min_length=1, max_length=120)
     irrigation: Literal["none", "drip", "sprinkler", "flood", "other"] = "none"
     autoSpacing: StrictBool = False
+    treelineOptions: TreelineOptions | None = None
 
 
 class FieldPatch(BaseModel):
@@ -46,6 +57,7 @@ class FieldPatch(BaseModel):
     cropType: str | None = Field(default=None, min_length=1, max_length=120)
     irrigation: Literal["none", "drip", "sprinkler", "flood", "other"] | None = None
     autoSpacing: StrictBool | None = None
+    treelineOptions: TreelineOptions | None = None
 
     @model_validator(mode="after")
     def valid_patch(self):
@@ -88,6 +100,7 @@ class FeatureProperties(BaseModel):
     cropType: str | None = Field(default=None, min_length=1, max_length=120)
     irrigation: Literal["none", "drip", "sprinkler", "flood", "other"] = "none"
     autoSpacing: StrictBool = False
+    treelineOptions: TreelineOptions | None = None
 
 
 class Feature(BaseModel):
