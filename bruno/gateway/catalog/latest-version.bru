@@ -1,0 +1,17 @@
+meta {
+  name: Latest catalog version
+  type: http
+  seq: 12
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/versions/latest
+  auth: none
+}
+
+tests {
+  test("latest version is published", function() {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().status).to.equal("published");
+  });
+}

@@ -19,6 +19,7 @@ if True:  # Regenerate so additive contract changes cannot use stale bindings.
             f"--python_out={GENERATED_ROOT}",
             f"--grpc_python_out={GENERATED_ROOT}",
             str(PROTO_FILE),
+            str(PROTO_ROOT / "health" / "v1" / "health.proto"),
         ]
     )
     if result != 0:
@@ -27,4 +28,5 @@ if True:  # Regenerate so additive contract changes cannot use stale bindings.
 os.environ.setdefault("DATABASE_URL", "postgresql://farmplan:test@localhost:5432/farmplan")
 os.environ.setdefault("JWT_SECRET", "test-only-secret-that-is-at-least-32-bytes-long")
 sys.path.insert(0, str(GENERATED_ROOT))
+sys.path.insert(0, str(BACKEND_ROOT / "packages" / "observability" / "src"))
 sys.path.insert(0, str(BACKEND_ROOT / "services" / "identity-service" / "src"))

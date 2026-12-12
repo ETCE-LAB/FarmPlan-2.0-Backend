@@ -1,0 +1,21 @@
+meta {
+  name: List my contributions
+  type: http
+  seq: 18
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/contributions?scope=mine
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{user_token}}
+}
+
+tests {
+  test("own contributions are listed", function() {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().data.map((c) => c.id)).to.include(bru.getVar("catalog_contribution_id"));
+  });
+}

@@ -1,0 +1,19 @@
+meta {
+  name: Published catalog overview
+  type: http
+  seq: 23
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/overview
+  auth: none
+}
+
+tests {
+  test("overview uses a published snapshot", function() {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().catalogVersion).to.match(/^v\d+$/);
+    expect(res.getBody().firstPlants.length).to.be.at.most(14);
+    expect(res.getBody().topCaloriePlants.length).to.be.at.most(10);
+  });
+}

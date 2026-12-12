@@ -1,0 +1,21 @@
+meta {
+  name: Plant properties with provenance
+  type: http
+  seq: 8
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/plants/{{catalog_plant_id}}/properties?category=growth
+  auth: none
+}
+
+tests {
+  test("properties carry source and resolution metadata", function() {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().plantId).to.equal(bru.getVar("catalog_plant_id"));
+    for (const prop of res.getBody().properties) {
+      expect(prop.category).to.equal("growth");
+      expect(prop).to.have.property("source");
+    }
+  });
+}

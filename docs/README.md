@@ -13,6 +13,7 @@ This documentation distinguishes the **current state**, verified against code an
 - [Legacy feature parity](legacy-feature-parity.md) — source-inspected baseline; implementation and verified parity remain outstanding.
 - [Architecture decisions](decisions/README.md)
 - [ADR 0001: service boundaries](decisions/0001-service-boundaries.md)
+- [Catalog Service](catalog/README.md): data model, import pipeline, API, operations, and benchmarks
 
 ## Task-specific agent skills
 

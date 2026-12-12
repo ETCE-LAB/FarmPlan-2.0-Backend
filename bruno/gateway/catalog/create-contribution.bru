@@ -1,0 +1,35 @@
+meta {
+  name: Submit new plant for review
+  type: http
+  seq: 17
+}
+
+post {
+  url: {{gateway_url}}/api/v1/catalog/contributions
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{user_token}}
+}
+
+body:json {
+  {
+    "kind": "new_plant",
+    "visibility": "public",
+    "plant": {
+      "scientificName": "Bruno contribution {{$timestamp}}",
+      "properties": [{"code": "max_height_cm", "value": 80, "unit": "cm"}],
+      "note": "Submitted from Bruno"
+    }
+  }
+}
+
+tests {
+  test("contribution enters moderation as pending", function() {
+    expect(res.getStatus()).to.equal(201);
+    expect(res.getBody().status).to.equal("pending");
+    bru.setVar("catalog_contribution_id", res.getBody().id);
+  });
+}

@@ -1,0 +1,19 @@
+meta {
+  name: List plants (next page)
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/plants?pageSize=5&pageToken={{catalog_next_token}}
+  auth: none
+}
+
+tests {
+  test("continuation stays on the same catalog version", function() {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().catalogVersion).to.equal(bru.getVar("catalog_version"));
+    const ids = res.getBody().data.map((p) => p.id);
+    expect(ids).to.not.include(bru.getVar("catalog_plant_id"));
+  });
+}

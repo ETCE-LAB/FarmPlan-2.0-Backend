@@ -1,0 +1,45 @@
+meta {
+  name: Complete first-start setup (fresh instance only)
+  type: http
+  seq: 2
+}
+
+script:pre-request {
+  // On a fresh instance this creates the first administrator; afterwards it must be rejected.
+  bru.setEnvVar("admin_email", "farmplan-admin-" + Date.now() + "@example.test");
+  bru.setEnvVar("admin_password", "FarmPlan-local-admin-password-2026!");
+  // Set setup_token in the environment when the instance has SETUP_TOKEN configured.
+  if (!bru.getEnvVar("setup_token")) {
+    bru.setEnvVar("setup_token", "");
+  }
+}
+
+post {
+  url: {{gateway_url}}/api/v1/setup
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "email": "{{admin_email}}",
+    "password": "{{admin_password}}",
+    "displayName": "Bruno Admin",
+    "publicRegistrationEnabled": true,
+    "setupToken": "{{setup_token}}"
+  }
+}
+
+tests {
+  test("setup succeeds exactly once", function() {
+    if (bru.getVar("setup_required")) {
+      expect(res.getStatus()).to.equal(201);
+      expect(res.getBody().user.role).to.equal("admin");
+      bru.setEnvVar("admin_token", res.getBody().accessToken);
+    } else {
+      expect(res.getStatus()).to.equal(409);
+      expect(res.getBody().error.details[0].code).to.equal("setup_completed");
+      bru.setEnvVar("admin_token", "");
+    }
+  });
+}

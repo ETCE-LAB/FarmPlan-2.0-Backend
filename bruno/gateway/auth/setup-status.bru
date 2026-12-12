@@ -1,0 +1,18 @@
+meta {
+  name: First-start setup status
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{gateway_url}}/api/v1/setup
+  auth: none
+}
+
+tests {
+  test("setup status is public", function() {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody()).to.have.all.keys("setupRequired", "setupTokenRequired", "publicRegistrationEnabled");
+    bru.setVar("setup_required", res.getBody().setupRequired);
+  });
+}

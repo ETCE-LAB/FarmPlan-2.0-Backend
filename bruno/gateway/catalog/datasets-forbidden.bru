@@ -1,0 +1,20 @@
+meta {
+  name: Dataset admin requires admin role
+  type: http
+  seq: 20
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/datasets
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{user_token}}
+}
+
+tests {
+  test("regular users cannot manage datasets", function() {
+    expect(res.getStatus()).to.equal(403);
+  });
+}

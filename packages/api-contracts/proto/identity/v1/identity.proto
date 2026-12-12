@@ -11,6 +11,14 @@ service IdentityService {
   rpc UpdateProfile(UpdateProfileRequest) returns (UserProfile);
   rpc ChangePassword(ChangePasswordRequest) returns (EmptyResponse);
   rpc DeleteSelf(DeleteSelfRequest) returns (EmptyResponse);
+  // First-start setup: creates the first administrator exactly once.
+  rpc GetSetupStatus(GetSetupStatusRequest) returns (SetupStatus);
+  rpc CompleteSetup(CompleteSetupRequest) returns (AuthResponse);
+  // Administration; the access token must belong to an admin (checked by Identity).
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);
+  rpc SetUserRole(SetUserRoleRequest) returns (UserProfile);
+  rpc GetInstanceSettings(GetInstanceSettingsRequest) returns (InstanceSettings);
+  rpc UpdateInstanceSettings(UpdateInstanceSettingsRequest) returns (InstanceSettings);
 }
 message RegisterRequest { string email = 1; string password = 2; string display_name = 3; }
 message LoginRequest { string email = 1; string password = 2; }
@@ -33,6 +41,9 @@ message UserProfile {
   string account_type = 4;
   string created_at = 5;
   string updated_at = 6;
+  // Platform role: user, moderator or admin for registered accounts; guest for guests.
+  // Read from Identity storage on every verification, so changes apply immediately.
+  string role = 7;
 }
 message RefreshRequest { string refresh_token = 1; }
 // Idempotently revokes this refresh session; access tokens expire normally.
@@ -41,3 +52,38 @@ message UpdateProfileRequest { string access_token = 1; optional string display_
 message ChangePasswordRequest { string access_token = 1; string current_password = 2; string new_password = 3; }
 message DeleteSelfRequest { string access_token = 1; }
 message EmptyResponse {}
+message GetSetupStatusRequest {}
+message SetupStatus {
+  bool setup_required = 1;
+  // True when CompleteSetup must carry the operator-provided SETUP_TOKEN.
+  bool setup_token_required = 2;
+  bool public_registration_enabled = 3;
+}
+message CompleteSetupRequest {
+  string email = 1;
+  string password = 2;
+  string display_name = 3;
+  // Unset means enabled.
+  optional bool public_registration_enabled = 4;
+  string setup_token = 5;
+}
+message ListUsersRequest {
+  string access_token = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  // Case-insensitive substring of email or display name.
+  string query = 4;
+  string role = 5;
+}
+message ListUsersResponse {
+  repeated UserProfile users = 1;
+  string next_page_token = 2;
+}
+message SetUserRoleRequest { string access_token = 1; string user_id = 2; string role = 3; }
+message GetInstanceSettingsRequest { string access_token = 1; }
+message InstanceSettings {
+  bool public_registration_enabled = 1;
+  string setup_completed_at = 2;
+  string updated_at = 3;
+}
+message UpdateInstanceSettingsRequest { string access_token = 1; optional bool public_registration_enabled = 2; }

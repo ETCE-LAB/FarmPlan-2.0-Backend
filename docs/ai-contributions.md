@@ -81,6 +81,114 @@ This record complements, and does not replace, the mandatory commit trailers and
 - **Git operations:** created `ci/github-actions` from `develop` and committed at the user's request; no push.
 - **Human review:** pending.
 
+## 2026-12-12 — Catalog Service
+
+- **AI-assisted:** yes.
+- **Provider/model:** Anthropic Claude Opus 5.5 (`claude-opus-5-5`).
+- **Scope:** new `services/catalog-service` implementation (source, migrations `001`/`002`, tests, benchmark, README), `packages/api-contracts/proto/catalog/v1/catalog.proto`, Identity roles (`identity.proto` field `role = 7`, migration `003_user_roles.sql`, `farmplan_identity/admin.py`, service changes), Gateway caller context and `/api/v1/catalog` routes with tests, `infra/compose.yaml`, `infra/docker/catalog-service.Dockerfile`, Gateway Dockerfile, `scripts/init_catalog_db.sh`, `.env.example`, `.gitignore`, `.dockerignore`, CI workflow, `bruno/gateway/catalog/`, `docs/catalog/`, ADR 0007, and updates to architecture, development, roadmap, the docs and ADR indexes, the Gateway and Identity READMEs, and this record.
+- **Assistance:** implemented the Catalog Service:
+  - a dedicated database and role;
+  - the Bronze/Silver/Gold model with provenance, revisions, and deterministic conflict resolution;
+  - streaming Trefle import with checkpoints, cancellation, resume, failure reports, and duplicate-job protection;
+  - immutable SCD2 versions with atomic publication and retention;
+  - FTS/trigram search and signed keyset pagination;
+  - user plants and moderated contributions;
+  - an HMAC-signed internal caller context, Identity roles, REST mapping, Compose jobs, metrics, and documentation.
+
+  User decisions applied: roles in Identity, the Draw.io model as the Gold core with UUID keys, contributions owned by Catalog, and a separate database and role. During validation, a quadratic first-version publish (2 h 18 min for 50,000 plants) was found and fixed (14.6 s), and silent dropping of duplicate source ids was replaced by failure reports.
+- **Validation:** these checks were actually run:
+  - Repository-root `python -m pytest` in a Python 3.12 container with `CATALOG_TEST_DATABASE_URL` pointing at a disposable PostGIS 16 database: 285 passed, no skips. That includes 76 Catalog tests (52 unit, 10 pipeline, 14 gRPC) and the live Gateway → Catalog → PostgreSQL end-to-end test.
+  - `docker compose -f infra/compose.yaml config --quiet`, `git diff --check`, and `sh -n` passed.
+  - An isolated Compose project was built and run: the init and migration jobs (run twice) succeeded, `catalog-service` became healthy, and the worker imported and published a 2,000-record subset.
+  - REST flows, role changes through the Identity admin CLI, aggregated `/health`, and metrics were checked with HTTP calls. Bruno assertions were checked with equivalent `curl` calls; the Bruno CLI was not run.
+  - The full 50,000-record import succeeded before the publish fix (about 4 h 11 min under amd64 emulation on arm64). It was not re-timed end to end after the fix.
+  - The GitHub Actions workflow has not run on GitHub. Legacy catalog parity has not been verified.
+- **Git operations:** none. Per the user's instruction, nothing was staged, committed, or pushed.
+- **Human review:** pending.
+
+## 2026-12-12 — First-start setup, admin API, and anonymous catalog reads
+
+- **AI-assisted:** yes.
+- **Provider/model:** Anthropic Claude Opus 5.5 (`claude-opus-5-5`).
+- **Scope:**
+  - Identity: proto additions (setup, user/role administration, instance settings), migration `004_instance_settings.sql`, service implementation, test fake update, and new PostgreSQL tests. The `farmplan_identity/admin.py` CLI was removed.
+  - Catalog: `anonymous` caller in `auth.py`, plus tests.
+  - Gateway: optional authentication, reason-code forwarding, setup/admin routes and models, anonymous catalog reads, and tests.
+  - Compose and `.env.example` (`SETUP_TOKEN`), Bruno setup/admin/anonymous requests, development, Catalog API/testing docs, ADR 0007 amendment, the Identity and Gateway READMEs, and this record.
+- **Assistance:** implemented the user's requests:
+  - On the first start, the GUI creates the first administrator; this works exactly once, under a row lock.
+  - Afterwards, users register themselves unless an administrator disables public registration.
+  - Administrators change roles; the last admin is protected, and role changes are serialized with an advisory lock.
+  - Published catalog data can be read without an account.
+
+  Security decisions:
+  - optional `SETUP_TOKEN`, required in production while setup is pending;
+  - registration is blocked until setup completes;
+  - invalid tokens are not downgraded to anonymous;
+  - anonymous access follows the guest module switch;
+  - only machine-readable reason codes are forwarded.
+- **Validation:** these checks were actually run:
+  - Repository-root `python -m pytest` with `CATALOG_TEST_DATABASE_URL` against a disposable PostGIS 16 database: 313 passed, no skips. This includes 8 new Identity PostgreSQL tests covering concurrent setup, concurrent demotion, the last-admin guard, paging with wildcard escaping, and migration of existing installations.
+  - The rebuilt verification stack: anonymous list and search returned data; anonymous writes and administration returned 401; repeated setup returned 409.
+  - A fresh Compose project ran the full first-start flow: setup required, registration blocked, admin created with a refresh cookie, registration disabled and then enabled, a user promoted to moderator with the role applied live, demoting or deleting the last admin refused, and no email addresses in the Identity logs.
+  - Bruno assertions were checked with equivalent `curl` calls; the Bruno CLI was not run. GitHub CI was not run.
+- **Git operations:** none.
+- **Human review:** pending.
+
+## 2026-12-12 — Catalog review remediation and read capabilities
+
+- **AI-assisted:** yes.
+- **Provider/model:** OpenAI GPT-6.1-Sol (coordinator, implementation subagents and independent reviewers; the interrupted rate-limit draft's model was separately confirmed before completing this record).
+- **Scope:** follow-up edits to the existing Catalog implementation, not authorship of the entire pre-existing service:
+  - Catalog `service.py`, `writes.py`, `pipeline.py`, `jobs.py`, `versioning.py`, `silver.py`, `resolver.py`, `datasets.py`, `tokens.py`, `resolution.py`, `main.py`; new `read_models.py`, `synchronization.py`, `adapters/treeline.py` and adapter registration; additive migration `003_import_safety.sql`.
+  - Catalog unit/gRPC/pipeline tests and new security, identity-correction, import-safety, published-read-model, Treeline and readiness regression files.
+  - Compatible Catalog protobuf RPC additions and optional expected file-size presence; stricter required positive review revisions as a documented security correction.
+  - Gateway Catalog routes/models/tests; new anonymous limiter and limiter tests; Gateway Dockerfile proxy-header setting and only its new rate-limit environment entries in Compose.
+  - Five new Catalog Bruno read requests and revision input in the existing forbidden-review request.
+  - Catalog README and documentation, Treeline fixture contract, review-follow-up tracker, ADR 0008 and decision index, architecture/development/roadmap, incremental legacy inventory mapping, and this provenance record.
+- **Assistance:** implemented isolation of private observations and explicit version pins; complete revisioned moderation snapshots and owner-scoped promotion; authorized private profile reads; moderated identity corrections with fail-closed source-conflict protection; staged/atomic fenced import publication; stable source identity reconciliation, revision continuity and dataset evidence; checksum/progress corrections; malformed-token handling and deterministic hashes; published overview/facets/completeness/external-ID/diff APIs; streaming CSV fixture adapter; bounded local anonymous quotas. Independent review identified pinned list/search overlays and reimport reversal of approved identities; both were fixed with regressions. Real licence rights, legacy migration and unimplemented cross-domain consumers were not invented.
+- **Validation:** repository-root `python -m pytest -q --tb=short` passed **601 tests, no skips**, in the existing `fp-catalog-test:latest` Python 3.12 image using disposable PostGIS `fp-catalog-pg`. The workspace mount was read-only; a disposable copy held protoc/test artifacts. Targeted limiter tests passed 19; an earlier targeted security run passed 23 and an earlier Catalog/Gateway run passed 343 before subsequent additions. `docker compose -f infra/compose.yaml config --quiet`, `git --no-pager diff --check`, shell syntax checks, Python AST checks and local Catalog documentation-link checks passed. Exact full-suite invocation and historical-result distinctions are recorded in `docs/catalog/testing.md`.
+- **Validation gaps:** no GitHub CI, Bruno CLI, rebuilt full-Compose deployment, native large-dataset promotion benchmark, backup/restore or verified real legacy parity. Existing pytest-asyncio, Starlette/AnyIO and Pydantic warnings remain. Missing host pytest was addressed by using the existing test image, not presented as a passing host run. No dependencies were added or installed.
+- **Rollout/compatibility:** apply migration `003_import_safety.sql` before updated services; schema marker `3` is required. Stop old workers and explicitly reconcile unsafe prior in-place imports. New publication requires verified source/dataset redistribution permission; actual Trefle permission remains false. Explicit versions are snapshot-only; live `mine` cannot be version-pinned; moderation clients must supply positive observed `expectedRevision`. Rate limits are local per process and do not establish trusted-proxy/distributed protection.
+- **Git/deployment operations:** none. No branch, staging, commit, push, tag, release, production data mutation or deployment was performed. Pre-existing user changes and earlier Anthropic attribution are preserved.
+- **Human review:** pending. The completed checks do not claim the outstanding acceptance gates are satisfied.
+
+## 2026-12-12 — Shared health diagnostics infrastructure only
+
+- **AI-assisted:** yes.
+- **Provider/model:** OpenAI GPT-6.1-Sol.
+- **Scope:** new `packages/api-contracts/proto/health/v1/health.proto`; `packages/observability` source, shared tests and README; `scripts/generate_protos.py`; health generation/shared-package copy wiring in the Gateway, Identity, Farm and Catalog Dockerfiles; health generation/shared-source imports in those four services' test `conftest.py` files; this appended provenance entry. Existing user changes, including Catalog build wiring and Gateway proxy-header settings, were preserved and are not attributed to this increment.
+- **Assistance:** implemented the agreed `farmplan.health.v1.DiagnosticsService.Check` contract and `DiagnosticHealth` API, concurrent 300 ms whole-callable checks, sanitized fixed reason codes, monotonic uptime/UTC reports, separate standard liveness/readiness, retained async standard Watch, cancellation propagation/sibling cleanup, and terminal shutdown publication. Service-specific checks and gateway/service adoption remain outside this increment. No implementation or gateway test file other than `conftest.py` was changed.
+- **Validation:** Python 3.12 Docker validation used only the existing declared Identity/Gateway/Catalog development requirements. Targeted `python -m pytest -q packages/observability/tests` passed **25 tests**. Repository-root `python -m pytest -q` passed **626 tests, no skips**, with both database test URLs pointed at the isolated disposable PostGIS 16 container `farmplan-shared-health-test-db` (no published ports). The workspace was mounted read-only and generated bindings/test cache used tmpfs. An initial full-suite collection failure due to duplicate `test_health.py` module names was corrected by renaming only the new shared module to `test_diagnostic_health.py`; the subsequent full suite passed. Host Python lacked gRPC dependencies and was not claimed as a passing environment.
+- **Exact final full-suite command:**
+
+  ```sh
+  docker run --rm --network container:farmplan-shared-health-test-db --mount type=bind,source=.,target=/workspace,readonly --tmpfs /workspace/.generated --tmpfs /workspace/.pytest_cache -w /workspace -e CATALOG_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/postgres -e IDENTITY_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/postgres --entrypoint python farmplan-shared-health-tests -m pytest -q
+  ```
+
+- **Build/configuration checks:** `docker build --progress=plain -f infra/docker/<name>.Dockerfile -t <test-image> .` succeeded for `api-gateway`, `identity-service`, `farm-service` and `catalog-service`. Each resulting image passed `docker run --rm --entrypoint python <test-image> -c ...` imports of `DiagnosticHealth`, `CheckResult`, `DiagnosticsServiceStub` and its domain bindings. `docker compose -f infra/compose.yaml config --quiet` and `git --no-pager diff --check` passed. The placeholder-only `dev-grpc-service.Dockerfile` needs no shared-package or generator changes because its implementation remains untouched.
+- **Gaps:** no gateway/service diagnostic adoption, real service-specific readiness probes, full deployed-stack acceptance, GitHub CI, Bruno CLI or legacy parity claim. Existing pytest-asyncio, Starlette/AnyIO and Pydantic warnings remain. Async checks must cooperate with cancellation; blocking code cannot be forcibly terminated by asyncio timeouts.
+- **Git/deployment operations:** none. No branches, commits, pushes or deployments; local test images and an isolated disposable test database only. Running application containers were not changed or restarted.
+- **Human review:** pending.
+
+## 2026-12-12 — Service readiness and public health diagnostics
+
+- **AI-assisted:** yes.
+- **Provider/model:** OpenAI GPT-6.1-Sol (coordinator, service implementation and shared-infrastructure agents, and independent reviewer).
+- **Scope:** follow-up adoption of the shared infrastructure recorded above: new service-owned `health.py` probes and integration into Identity/Farm/Catalog `main.py`; service health regression/PostgreSQL tests and READMEs; Gateway `health_checks.py`, aggregation, public-contract/regression tests and README; Bruno health assertions; shared readiness Watch polling and regression tests; shared-package README; architecture, development, roadmap, Catalog operations and this provenance record. Earlier Catalog/Identity/admin implementation and other pre-existing user changes remain outside this attribution.
+- **Assistance:** separated process liveness from live service-owned database/schema readiness; added bounded read-only probes without domain-record scans, missing-migration detection, Catalog schema marker `3`, monotonic uptime, UTC completion timestamps, component/RPC latency and explicit persistent/ephemeral storage mode. Preserved `services` statuses while adding sanitized public `details`, no-store responses, strict operational-field allowlisting and fail-closed handling of unavailable/old/malformed diagnostics. An independent review found stale standard readiness Watch streams; refcounted polling now refreshes active named streams every five seconds and is cancelled/reaped on last disconnect or terminal shutdown. No new dependencies, migrations, infrastructure products or cross-service SQL were introduced.
+- **Validation:** final repository-root `python -m pytest -q` passed **715 tests, no skips**, in the existing Python 3.12 Docker test image with isolated disposable PostGIS 16. Tests cover real service-owned migrations/current-column failures, SQL/pool timeouts, JSON storage, loopback transport, live-but-unready services, sanitization, deadlines, cancellation, Watch failure/recovery and shutdown. Earlier targeted Gateway health/API validation passed **58 tests**; final shared Watch validation passed **32 tests**. Existing pytest-asyncio, Starlette/AnyIO and Pydantic warnings remain.
+- **Exact final full-suite command:**
+
+  ```sh
+  docker run --rm --network container:farmplan-health-final-db --mount type=bind,source=.,target=/workspace,readonly --tmpfs /workspace/.generated --tmpfs /workspace/.pytest_cache -w /workspace -e CATALOG_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/postgres -e IDENTITY_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/postgres --entrypoint python farmplan-shared-health-tests -m pytest -q
+  ```
+
+  The disposable database was created using `docker run -d --name farmplan-health-final-db -e POSTGRES_HOST_AUTH_METHOD=trust postgis/postgis:16-3.4`, without published ports, and removed after validation. The checkout mount was read-only; generated bindings and pytest cache used tmpfs. Host Python was not used as a passing test environment.
+- **Build/configuration checks:** rebuilt all four final images with `docker build -f infra/docker/<name>.Dockerfile -t <test-image> .` for Gateway, Identity, Farm and Catalog, including after the Watch fix. Generated/domain/shared imports passed in all four images. Compose configuration and diff whitespace checks passed; affected documentation links were checked locally.
+- **Rollout and gaps:** rebuild Gateway, Identity, Farm and Catalog together. Old domain images without the additive diagnostics RPC yield `diagnostics_unsupported`, not a false ready result. Planning, Analysis and Media remain process-only placeholders. Full deployed-Compose acceptance, Bruno CLI, GitHub CI, worker progress monitoring and legacy parity are not claimed. Current running application containers were not restarted or changed; no branches, commits, pushes, tags, releases or deployments were performed.
+- **Human review:** pending; passing tests/builds do not establish the outstanding acceptance gates.
+
 For commits containing Claude Opus 5.5 assistance, use `AI-Assisted: yes`, `AI-Model: Anthropic Claude Opus 5.5`, and `Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>`.
 
 For commits containing this model's assistance, use `AI-Assisted: yes`, `AI-Model: OpenAI GPT-6.1-Sol`, and `Co-authored-by: OpenAI GPT-6.1-Sol <openai-gpt-6.1-sol@contributors.invalid>`. The non-deliverable address identifies the model for provenance; it is not a verified provider account.

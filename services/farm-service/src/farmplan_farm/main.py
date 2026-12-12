@@ -12,8 +12,8 @@ import uuid
 import asyncpg
 import grpc
 from grpc import aio
-from grpc_health.v1 import health, health_pb2, health_pb2_grpc
 from farm.v1 import farm_pb2, farm_pb2_grpc
+from .health import create_health
 from .fields import Fields
 from .geometry import Invalid, polygon, metrics
 
@@ -232,17 +232,19 @@ async def serve():
     pool = JsonStore() if storage_backend() == "json" else await asyncpg.create_pool(os.environ["DATABASE_URL"], min_size=1, max_size=10)
     server = aio.server()
     farm_pb2_grpc.add_FarmServiceServicer_to_server(FarmService(pool), server)
-    health_servicer = health.aio.HealthServicer()
-    health_pb2_grpc.add_HealthServicer_to_server(health_servicer, server)
-    await health_servicer.set("", health_pb2.HealthCheckResponse.SERVING)
+    diagnostics = create_health(pool, backend="json" if isinstance(pool, JsonStore) else "postgres")
+    diagnostics.register(server)
     server.add_insecure_port("[::]:50051")
-    await server.start()
     try:
+        await server.start()
         await server.wait_for_termination()
     finally:
-        await server.stop(grace=5)
-        if not isinstance(pool, JsonStore):
-            await pool.close()
+        await diagnostics.shutdown()
+        try:
+            await server.stop(grace=5)
+        finally:
+            if not isinstance(pool, JsonStore):
+                await pool.close()
 
 
 if __name__ == "__main__":

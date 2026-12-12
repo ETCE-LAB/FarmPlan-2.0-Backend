@@ -17,7 +17,11 @@ def test_degraded_service_returns_503(monkeypatch, service, status):
     async def check(address):
         return status if address == gateway.HEALTH_SERVICE_ADDRESSES[service] else "ok"
 
+    async def diagnostics(address):
+        return {"status": await check(address)}
+
     monkeypatch.setattr(gateway, "check_service_health", check)
+    monkeypatch.setattr(gateway, "check_service_diagnostics", diagnostics)
     response = TestClient(gateway.app).get("/health")
     assert response.status_code == 503
     assert response.json() == {
@@ -26,6 +30,8 @@ def test_degraded_service_returns_503(monkeypatch, service, status):
             name: status if name == service else "ok"
             for name in gateway.HEALTH_SERVICE_ADDRESSES
         }},
+        "details": {name: {"status": status if name == service else "ok"}
+                    for name in ("identity", "farm", "catalog")},
     }
 
 
@@ -67,7 +73,11 @@ async def test_checks_run_concurrently(monkeypatch):
         await asyncio.wait_for(ready.wait(), timeout=0.5)
         return "ok"
 
+    async def diagnostics(address):
+        return {"status": await check(address)}
+
     monkeypatch.setattr(gateway, "check_service_health", check)
+    monkeypatch.setattr(gateway, "check_service_diagnostics", diagnostics)
     response = await gateway.health()
     assert response.status_code == 200
     assert len(started) == 6

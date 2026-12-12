@@ -1,0 +1,27 @@
+meta {
+  name: Batch get plants
+  type: http
+  seq: 11
+}
+
+post {
+  url: {{gateway_url}}/api/v1/catalog/plants/batch-get
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "ids": ["{{catalog_plant_id}}", "00000000-0000-0000-0000-000000000000"],
+    "view": "basic"
+  }
+}
+
+tests {
+  test("found and missing ids are reported separately", function() {
+    expect(res.getStatus()).to.equal(200);
+    const body = res.getBody();
+    expect(body.data.map((p) => p.id)).to.include(bru.getVar("catalog_plant_id"));
+    expect(body.missingIds).to.include("00000000-0000-0000-0000-000000000000");
+  });
+}

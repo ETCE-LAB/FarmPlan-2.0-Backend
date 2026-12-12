@@ -77,3 +77,63 @@ never exposed. OpenAPI includes Field request, response, bulk and error models.
 
 AI-assisted Field increment: OpenAI GPT-6.1-Sol. Shared provenance is maintained
 by the parent task; this increment creates no Git commits.
+
+## Catalog routes
+
+`/api/v1/catalog/*` maps the Catalog gRPC service to REST (see [Catalog API](../../docs/catalog/api.md)). Published catalog reads also work without a bearer token: the Gateway then signs an `anonymous` caller context, while an invalid token still yields 401. The Gateway enforces the `catalog` module switch (anonymous callers follow the guest switch) and signs a short-lived caller context (`x-farmplan-caller`, HMAC-SHA256 with `INTERNAL_AUTH_SECRET`; [ADR 0007](../../docs/decisions/0007-catalog-database-and-internal-caller-context.md)) from the Identity-verified user for every call. Guests are always signed with role `guest`. Catalog errors arrive as structured gRPC details and are mapped to the shared envelope: validation → 422 (`invalid_page_token` → 400), conflicts → 409 with the reason code, permission → 403, missing → 404, and a rejected caller context → 502. `GET /api/v1/users/me` now includes `role` (`user`, `moderator`, `admin`, or `guest`); this is an additive change.
+
+## Setup and administration routes
+
+`GET/POST /api/v1/setup` (first-start setup, public; POST sets the refresh cookie and is protected by the same origin checks as login) and `/api/v1/admin/users`, `/api/v1/admin/users/{user_id}/role`, `/api/v1/admin/settings` (bearer token forwarded to Identity, which requires the stored `admin` role). Upstream errors with structured details are forwarded as `{"path": "", "code": "<reason>"}`. Free-text upstream messages are never exposed. Identity `FAILED_PRECONDITION` now maps to 409 instead of 502.
+
+AI-assisted Catalog, setup, and administration routes: Anthropic Claude Opus 5.5 (`claude-opus-5-5`).
+
+## Health diagnostics
+
+Public `GET /health` retains `status`, `service` and the existing `services` map
+(`ok`, `not_serving`, `unavailable`). The additive `details` map covers Identity,
+Farm and Catalog. For example, a running Identity process with a missing migration
+returns HTTP 503 and includes:
+
+```json
+{
+  "status": "not_serving",
+  "liveness": "ok",
+  "readiness": "error",
+  "latencyMs": 5.2,
+  "uptimeSeconds": 120.5,
+  "checkedAt": "2026-12-12T12:00:00+00:00",
+  "checks": {
+    "database": {"status": "ok", "latencyMs": 1.1},
+    "schema": {"status": "error", "latencyMs": 2.0, "reason": "check_failed"}
+  },
+  "storageBackend": "postgres",
+  "persistent": true
+}
+```
+
+This is the `details.identity` object, not the complete response. `latencyMs` at
+service level includes both internal RPCs; component latency includes pool
+acquisition and the read-only probe. Uptime starts when diagnostics initialize
+and resets with the process; `checkedAt` is the service's UTC completion time.
+Each service's liveness and diagnostics RPCs run concurrently inside a single
+one-second deadline. Each dependency check has a 300 ms whole-check budget.
+
+- Database errors/timeouts: inspect connectivity, database load and pool pressure.
+- Schema errors: check the owning service's migrations; never delete volumes as a
+  migration workaround. Catalog additionally requires schema marker `3`.
+- `liveness: ok`, `readiness: error`: process alive, dependencies not ready.
+- `readiness: unavailable`: diagnostics could not be collected; `reason` is
+  `timeout`, `unavailable`, `diagnostics_unsupported` or `invalid_response`.
+  Rebuild Gateway, Identity, Farm and Catalog together; older service images
+  without diagnostics are deliberately not treated as ready.
+- Farm JSON development mode reports `storageBackend: json`, `persistent: false`,
+  a `storage` check and `schema: skipped`; this is not durable PostgreSQL storage.
+
+HTTP 200 requires every configured service to be healthy; any failed readiness,
+non-serving process or unavailable diagnostics yields 503. Planning, Analysis and
+Media still have process-only checks, regardless of module flags. The response is
+`Cache-Control: no-store`. Only whitelisted operational fields and safe reason
+codes are exposed: no internal addresses, DSNs, exception text, user/plant counts
+or domain data. These probes do not verify writes, business workflows, worker
+progress, backup recovery or legacy parity.

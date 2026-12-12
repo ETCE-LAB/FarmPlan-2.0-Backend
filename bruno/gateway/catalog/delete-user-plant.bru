@@ -1,0 +1,20 @@
+meta {
+  name: Delete user plant
+  type: http
+  seq: 21
+}
+
+delete {
+  url: {{gateway_url}}/api/v1/catalog/plants/{{catalog_user_plant_id}}
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{user_token}}
+}
+
+tests {
+  test("owner deletes the user plant", function() {
+    expect([204, 409]).to.include(res.getStatus());
+  });
+}

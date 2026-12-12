@@ -1,0 +1,20 @@
+meta {
+  name: Compare the latest version with itself
+  type: http
+  seq: 26
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/versions/diff?fromVersion=latest&toVersion=latest&pageSize=10
+  auth: none
+}
+
+tests {
+  test("identical snapshots have no differences", function() {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().addedCount).to.equal(0);
+    expect(res.getBody().removedCount).to.equal(0);
+    expect(res.getBody().changedCount).to.equal(0);
+    expect(res.getBody().data).to.deep.equal([]);
+  });
+}

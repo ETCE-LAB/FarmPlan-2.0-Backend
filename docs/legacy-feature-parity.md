@@ -39,6 +39,20 @@ The legacy API documentation also describes frontend integrations and farm endpo
 | LEG-15 | CSV, `Species.txt`, derived hardiness TIFF/PNG and attribution document are legacy assets. CSV includes names, purpose, hardiness, height, lifespan, calories, recommended/minimum spacing and typical share. | Catalog for plant data; Analysis for raster; Media for image assets | Approved asset transfer with checksums, source/version metadata, row/ID and field reconciliation, species/image referential checks; Object Storage for binaries; migration validation before cutover. Keep license/attribution evidence. Raster-generation pipeline is not present in this directory. |
 | LEG-16 | `API.md` describes BGR ArcGIS soil identification, Nominatim search, Open-Meteo and BrightSky as frontend integrations, not Flask endpoints. | Analysis adapters; Gateway contracts; frontend integration audit | Verify actual client requests and required outputs; preserve soil, geocoding and weather/climate user outcomes through adapters with timeouts, quotas, bounded retries and privacy controls. Mock tests by default; provider choice/compatibility must be explicit. |
 
+## Catalog implementation mapping — December 2026 follow-up
+
+This is incremental mapping, **not verified parity**. The legacy source path/revision, approved CSV/assets and consumer fixtures are unavailable in the current environment.
+
+| IDs | Current replacement and tests | Remaining acceptance gap |
+| --- | --- | --- |
+| LEG-03/04, Catalog part of LEG-15 | Admin dataset/job API and CLI, `adapters/treeline.py`, job-local staging, `test_treeline.py`, `test_pipeline_safety.py` | Real headers/units/IDs, licensing, authorized transfer, reconciliation and recovery evidence; category remains raw-only and multi-zone membership is not equivalent |
+| LEG-05 | `GetCatalogOverview`, `/api/v1/catalog/overview`, `test_read_models.py`, Gateway integration tests | Typed stratum-based overview is not a legacy category/dashboard envelope; verify consumers, category/zone semantics, units and rounding with approved fixtures |
+| LEG-06 | Multilingual name search, exact external-ID lookup `/plants/lookup`, registry filters and dataset-wide `/filter-options` | Combined case-insensitive ID/name search, category and multi-zone filtering remain unmatched; explicit exact-ID lookup is a new contract, not claimed parity |
+| LEG-07 | Signed version/caller/filter-bound keyset pagination with strict errors | Legacy page-number/clamping/fallback behavior requires consumer migration or an approved adapter |
+| LEG-08 | Typed plant/properties/sources/history reads and independent paged facet options | Required CSV detail coverage and display fallbacks must be reconciled; do not publicly expose arbitrary Bronze columns |
+
+See [Catalog review follow-up](catalog/review-follow-up.md). No row above is marked complete, and no original acceptance requirement is removed.
+
 ## Important source discrepancies: do not copy blindly
 
 1. **Hardiness temperature mapping:** `app.py` defines the zone map and analysis function twice. The later definitions are effective. The later `ZONE_TO_TMP` uses positive lower bounds for `6a` (`23.3`) and `7a` (`17.8`), unlike the earlier negative bounds. Resolve against an approved scientific reference and test every interval; do not make these sign errors a parity requirement.

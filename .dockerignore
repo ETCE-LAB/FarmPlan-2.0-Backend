@@ -1,0 +1,15 @@
+# Build contexts must stay small: datasets are mounted at runtime, never baked in.
+/plants.json
+/plant_details.json
+/data/
+*.json.gz
+.git/
+.github/
+.generated/
+.venv/
+venv/
+**/__pycache__/
+**/.pytest_cache/
+.env
+bruno/
+docs/

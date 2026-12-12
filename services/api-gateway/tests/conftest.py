@@ -8,8 +8,10 @@ BACKEND_ROOT = Path(__file__).resolve().parents[3]
 GENERATED_ROOT = BACKEND_ROOT / ".generated"
 PROTO_ROOT = BACKEND_ROOT / "packages" / "api-contracts" / "proto"
 PROTO_FILES = [
+    PROTO_ROOT / "health" / "v1" / "health.proto",
     PROTO_ROOT / "identity" / "v1" / "identity.proto",
     PROTO_ROOT / "farm" / "v1" / "farm.proto",
+    PROTO_ROOT / "catalog" / "v1" / "catalog.proto",
 ]
 
 if any(
@@ -31,4 +33,5 @@ if any(
         raise RuntimeError("Could not generate Python gRPC contracts for tests.")
 
 sys.path.insert(0, str(GENERATED_ROOT))
+sys.path.insert(0, str(BACKEND_ROOT / "packages" / "observability" / "src"))
 sys.path.insert(0, str(BACKEND_ROOT / "services" / "api-gateway" / "src"))

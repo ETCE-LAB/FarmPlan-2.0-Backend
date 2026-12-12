@@ -1,0 +1,17 @@
+meta {
+  name: Page token bound to filter
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/plants?pageSize=5&family=rosaceae&pageToken={{catalog_next_token}}
+  auth: none
+}
+
+tests {
+  test("reusing a token with a different filter is rejected", function() {
+    expect(res.getStatus()).to.equal(400);
+    expect(res.getBody().error.details[0].code).to.equal("invalid_page_token");
+  });
+}

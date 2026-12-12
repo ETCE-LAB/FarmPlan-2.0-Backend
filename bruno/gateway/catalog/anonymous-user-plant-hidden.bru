@@ -1,0 +1,16 @@
+meta {
+  name: Private plant hidden from anonymous callers
+  type: http
+  seq: 16
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/plants/{{catalog_user_plant_id}}
+  auth: none
+}
+
+tests {
+  test("a caller without an account cannot read a private plant", function() {
+    expect(res.getStatus()).to.equal(404);
+  });
+}

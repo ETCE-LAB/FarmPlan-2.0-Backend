@@ -1,0 +1,26 @@
+meta {
+  name: Admin lists users
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{gateway_url}}/api/v1/admin/users?pageSize=10
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{admin_token}}
+}
+
+tests {
+  test("admin sees users with roles (needs admin_token from a fresh setup)", function() {
+    if (!bru.getEnvVar("admin_token")) {
+      expect(res.getStatus()).to.equal(401);
+      return;
+    }
+    expect(res.getStatus()).to.equal(200);
+    const roles = res.getBody().data.map((u) => u.role);
+    expect(roles).to.include("admin");
+  });
+}

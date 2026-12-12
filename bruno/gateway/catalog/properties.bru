@@ -1,0 +1,21 @@
+meta {
+  name: Catalog property registry
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/properties
+  auth: none
+}
+
+tests {
+  test("registry lists typed property definitions", function() {
+    expect(res.getStatus()).to.equal(200);
+    const data = res.getBody().data;
+    expect(data.length).to.be.greaterThan(0);
+    const height = data.find((p) => p.code === "max_height_cm");
+    expect(height).to.not.equal(undefined);
+    expect(height.unit).to.equal("cm");
+  });
+}

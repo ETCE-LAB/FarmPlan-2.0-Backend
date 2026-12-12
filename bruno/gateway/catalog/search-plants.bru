@@ -1,0 +1,23 @@
+meta {
+  name: Search plants (fuzzy)
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/plants/search?q=quercus robr&pageSize=5
+  auth: none
+}
+
+tests {
+  test("search returns ranked hits with match types", function() {
+    expect(res.getStatus()).to.equal(200);
+    const data = res.getBody().data;
+    expect(data).to.be.an("array");
+    for (const hit of data) {
+      expect(hit.id).to.be.a("string");
+      expect(hit.score).to.be.a("number");
+      expect(hit.matchType).to.be.a("string");
+    }
+  });
+}

@@ -1,0 +1,33 @@
+meta {
+  name: Update user plant (optimistic concurrency)
+  type: http
+  seq: 15
+}
+
+patch {
+  url: {{gateway_url}}/api/v1/catalog/plants/{{catalog_user_plant_id}}
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{user_token}}
+}
+
+body:json {
+  {
+    "commonName": "Bruno plant renamed",
+    "setProperties": [{"code": "max_height_cm", "value": 1.5, "unit": "m"}],
+    "expectedRevision": {{catalog_user_plant_revision}}
+  }
+}
+
+tests {
+  test("update normalizes units and bumps the revision", function() {
+    expect(res.getStatus()).to.equal(200);
+    const body = res.getBody();
+    expect(body.commonName).to.equal("Bruno plant renamed");
+    const height = body.properties.find((p) => p.code === "max_height_cm");
+    expect(height.number).to.equal(150);
+  });
+}

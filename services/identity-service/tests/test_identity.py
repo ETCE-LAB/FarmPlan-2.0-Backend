@@ -24,6 +24,9 @@ class FakePool:
         self.row = row
         self.execute_error = execute_error
         self.execute_args = None
+        # Completed setup with open registration; setup itself is tested against PostgreSQL.
+        self.instance = {"setup_completed_at": datetime.now(timezone.utc), "public_registration_enabled": True,
+                         "updated_at": datetime.now(timezone.utc)}
 
     def acquire(self):
         return self.transaction()
@@ -35,9 +38,11 @@ class FakePool:
     async def execute(self, query, *args):
         if self.execute_error:
             raise self.execute_error
+        if query.startswith("INSERT INTO identity_instance") or "pg_advisory_xact_lock" in query:
+            return
         if query.startswith("INSERT INTO users"):
             self.execute_args = args
-            self.row = dict(zip(("id", "email", "display_name", "password_hash"), args))
+            self.row = dict(zip(("id", "email", "display_name", "password_hash", "role"), args))
         elif query.startswith("INSERT INTO identity_refresh_tokens"):
             if not hasattr(self, "tokens"):
                 self.tokens = {}
@@ -55,6 +60,8 @@ class FakePool:
             self.tokens = {}
 
     async def fetchrow(self, query, *args):
+        if "FROM identity_instance" in query:
+            return self.instance
         if query.startswith("DELETE FROM identity_refresh_tokens"):
             value = getattr(self, "tokens", {}).pop(args[0], None)
             return {"user_id": value} if value else None
@@ -87,8 +94,9 @@ async def test_registration_normalizes_email_and_persists_only_password_hash():
     )
 
     assert pool.execute_args is not None
-    user_id, email, display_name, encoded_hash = pool.execute_args
+    user_id, email, display_name, encoded_hash, role = pool.execute_args
     assert uuid.UUID(response.user_id) == user_id
+    assert role == "user" and response.user.role == "user"
     assert response.account_type == "user"
     assert email == "grower@example.test"
     assert display_name == "Test Grower"
@@ -281,3 +289,32 @@ async def test_guest_cannot_mutate_account():
     with pytest.raises(RpcAborted) as error:
         await service.DeleteSelf(identity_pb2.DeleteSelfRequest(access_token=auth.access_token), FakeContext())
     assert error.value.code.name == "PERMISSION_DENIED"
+
+
+@pytest.mark.asyncio
+async def test_registration_is_blocked_before_setup_and_when_disabled():
+    pool = FakePool()
+    service = identity.IdentityService(pool)
+    request = identity_pb2.RegisterRequest(email="grower@example.test", password="long-test-password-123",
+                                           display_name="Grower")
+    pool.instance = {**pool.instance, "setup_completed_at": None}
+    with pytest.raises(RpcAborted) as error:
+        await service.Register(request, FakeContext())
+    assert error.value.code.name == "FAILED_PRECONDITION" and "setup_required" in error.value.details
+    pool.instance = {**pool.instance, "setup_completed_at": datetime.now(timezone.utc),
+                     "public_registration_enabled": False}
+    with pytest.raises(RpcAborted) as error:
+        await service.Register(request, FakeContext())
+    assert error.value.code.name == "PERMISSION_DENIED" and "registration_disabled" in error.value.details
+    assert pool.execute_args is None
+
+
+@pytest.mark.asyncio
+async def test_production_setup_requires_configured_setup_token(monkeypatch):
+    monkeypatch.setattr(identity, "APP_ENV", "production")
+    monkeypatch.setattr(identity, "SETUP_TOKEN", "")
+    service = identity.IdentityService(FakePool())
+    with pytest.raises(RpcAborted) as error:
+        await service.CompleteSetup(identity_pb2.CompleteSetupRequest(
+            email="admin@example.test", password="long-test-password-123", display_name="Admin"), FakeContext())
+    assert error.value.code.name == "FAILED_PRECONDITION" and "setup_token_not_configured" in error.value.details

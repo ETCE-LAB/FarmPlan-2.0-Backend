@@ -5,11 +5,10 @@ WORKDIR /app
 COPY services/farm-service/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 COPY packages/api-contracts/proto /app/proto
-RUN mkdir -p /app/generated && python -m grpc_tools.protoc \
-    -I /app/proto \
-    --python_out=/app/generated \
-    --grpc_python_out=/app/generated \
-    /app/proto/farm/v1/farm.proto
+COPY scripts/generate_protos.py /app/generate_protos.py
+RUN python /app/generate_protos.py --proto-root /app/proto --output /app/generated \
+    health/v1/health.proto farm/v1/farm.proto
+COPY packages/observability/src/farmplan_observability /app/src/farmplan_observability
 COPY services/farm-service/src/farmplan_farm /app/src/farmplan_farm
 USER nobody
 EXPOSE 50051

@@ -49,13 +49,20 @@ def test_health_endpoint_is_public(monkeypatch):
     async def healthy(address):
         return "ok"
 
+    async def diagnostics(address):
+        return {"status": "ok", "liveness": "ok", "readiness": "ok"}
+
     monkeypatch.setattr(gateway, "check_service_health", healthy)
+    monkeypatch.setattr(gateway, "check_service_diagnostics", diagnostics)
     response = TestClient(gateway.app).get("/health")
     assert response.status_code == 200
     assert response.json() == {
         "status": "ok", "service": "api-gateway",
         "services": {"gateway": "ok", **{name: "ok" for name in gateway.HEALTH_SERVICE_ADDRESSES}},
+        "details": {name: {"status": "ok", "liveness": "ok", "readiness": "ok"}
+                    for name in ("identity", "farm", "catalog")},
     }
+    assert response.headers["cache-control"] == "no-store"
 
 
 def test_old_healthz_endpoint_returns_404():
@@ -142,6 +149,7 @@ def test_guest_session_can_read_own_profile(monkeypatch):
         "email": "",
         "displayName": "Guest",
         "accountType": "guest",
+        "role": "guest",
         "createdAt": "", "updatedAt": "",
     }
 
