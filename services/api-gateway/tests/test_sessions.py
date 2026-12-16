@@ -40,7 +40,7 @@ def test_login_refresh_logout_cookie_lifecycle(setup, monkeypatch):
     client = TestClient(gateway.app, base_url="https://testserver")
     response = client.post("/api/v1/auth/login", json={"email": "a@example.test", "password": "password"})
     assert set(response.json()) == {"accessToken", "tokenType", "expiresIn", "user"}
-    assert set(response.json()["user"]) == {"id", "email", "displayName", "accountType", "createdAt", "updatedAt"}
+    assert set(response.json()["user"]) == {"id", "email", "displayName", "accountType", "role", "createdAt", "updatedAt"}
     assert "refresh-secret" not in response.text
     cookie = response.headers["set-cookie"]
     for attribute in ("HttpOnly", "Secure", "SameSite=strict", "Path=/api/v1/auth", "Max-Age=3600"):

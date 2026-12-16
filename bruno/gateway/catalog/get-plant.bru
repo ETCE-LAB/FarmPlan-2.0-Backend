@@ -1,0 +1,20 @@
+meta {
+  name: Get plant (full view)
+  type: http
+  seq: 7
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/plants/{{catalog_plant_id}}?view=full
+  auth: none
+}
+
+tests {
+  test("plant detail contains typed properties", function() {
+    expect(res.getStatus()).to.equal(200);
+    const body = res.getBody();
+    expect(body.id).to.equal(bru.getVar("catalog_plant_id"));
+    expect(body.scientificName).to.be.a("string");
+    expect(body.properties).to.be.an("array");
+  });
+}

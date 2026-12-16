@@ -58,6 +58,8 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-farmplan}:${POSTGRES_PASSWORD:-farmplan-dev-only}@postgres:5432/${POSTGRES_DB:-farmplan}
       JWT_SECRET: ${JWT_SECRET:-local-development-only-change-this-secret}
       APP_ENV: ${APP_ENV:-development}
+      # Optional in development, required in production while first-start setup is pending.
+      SETUP_TOKEN: ${SETUP_TOKEN:-}
     depends_on:
       identity-migrations:
         condition: service_completed_successfully
@@ -78,6 +80,13 @@ services:
       IDENTITY_SERVICE_ADDRESS: identity-service:50051
       FARM_SERVICE_ADDRESS: farm-service:50051
       CATALOG_SERVICE_ADDRESS: ${CATALOG_SERVICE_ADDRESS:-catalog-service:50051}
+      CATALOG_ANONYMOUS_PER_IP_PER_MINUTE: ${CATALOG_ANONYMOUS_PER_IP_PER_MINUTE:-120}
+      CATALOG_ANONYMOUS_PER_IP_BURST: ${CATALOG_ANONYMOUS_PER_IP_BURST:-120}
+      CATALOG_ANONYMOUS_GLOBAL_PER_MINUTE: ${CATALOG_ANONYMOUS_GLOBAL_PER_MINUTE:-600}
+      CATALOG_ANONYMOUS_GLOBAL_BURST: ${CATALOG_ANONYMOUS_GLOBAL_BURST:-600}
+      CATALOG_ANONYMOUS_MAX_CLIENTS: ${CATALOG_ANONYMOUS_MAX_CLIENTS:-10000}
+      CATALOG_ANONYMOUS_CLIENT_TTL_SECONDS: ${CATALOG_ANONYMOUS_CLIENT_TTL_SECONDS:-300}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-local-development-only-internal-auth-secret-change-me}
       PLANNING_SERVICE_ADDRESS: ${PLANNING_SERVICE_ADDRESS:-planning-service:50051}
       ANALYSIS_SERVICE_ADDRESS: ${ANALYSIS_SERVICE_ADDRESS:-analysis-service:50051}
       MEDIA_SERVICE_ADDRESS: ${MEDIA_SERVICE_ADDRESS:-media-service:50051}
@@ -89,6 +98,8 @@ services:
       identity-service:
         condition: service_healthy
       farm-service:
+        condition: service_started
+      catalog-service:
         condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=5)"]
@@ -128,16 +139,108 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  # Catalog Service (ADR 0007): own database and login role on the shared instance,
+  # one-off init and migration jobs, a stateless gRPC server, a job worker and an
+  # on-demand admin process. Datasets are mounted read-only and never copied into images.
+  catalog-db-init:
+    image: postgis/postgis:16-3.4
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB:-farmplan}
+      PGUSER: ${POSTGRES_USER:-farmplan}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-farmplan-dev-only}
+      PGCONNECT_TIMEOUT: "10"
+      CATALOG_DB_NAME: ${CATALOG_DB_NAME:-farmplan_catalog}
+      CATALOG_DB_USER: ${CATALOG_DB_USER:-farmplan_catalog}
+      CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD:-catalog-dev-only}
+    command: ["sh", "/scripts/init_catalog_db.sh"]
+    volumes:
+      - ../scripts/init_catalog_db.sh:/scripts/init_catalog_db.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  catalog-migrations:
+    image: postgis/postgis:16-3.4
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${CATALOG_DB_NAME:-farmplan_catalog}
+      PGUSER: ${CATALOG_DB_USER:-farmplan_catalog}
+      PGPASSWORD: ${CATALOG_DB_PASSWORD:-catalog-dev-only}
+      PGCONNECT_TIMEOUT: "10"
+    command: ["sh", "/scripts/run_sql_migrations.sh"]
+    volumes:
+      - ../scripts/run_sql_migrations.sh:/scripts/run_sql_migrations.sh:ro
+      - ../services/catalog-service/migrations:/migrations:ro
+    depends_on:
+      catalog-db-init:
+        condition: service_completed_successfully
+    restart: "no"
+
   catalog-service:
     build:
       context: ..
-      dockerfile: infra/docker/dev-grpc-service.Dockerfile
-      args:
-        SERVICE_NAME: catalog-service
-    environment:
-      SERVICE_NAME: catalog-service
-      PORT: "50051"
+      dockerfile: infra/docker/catalog-service.Dockerfile
+    image: farmplan/catalog-service:dev
+    environment: &catalog-env
+      APP_ENV: ${APP_ENV:-development}
+      CATALOG_DATABASE_URL: postgresql://${CATALOG_DB_USER:-farmplan_catalog}:${CATALOG_DB_PASSWORD:-catalog-dev-only}@postgres:5432/${CATALOG_DB_NAME:-farmplan_catalog}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-local-development-only-internal-auth-secret-change-me}
+      CATALOG_PAGE_TOKEN_SECRET: ${CATALOG_PAGE_TOKEN_SECRET:-local-development-only-page-token-secret-change-me}
+      CATALOG_DATASET_ROOT: /datasets
+      CATALOG_DB_POOL_MAX: ${CATALOG_DB_POOL_MAX:-10}
+      CATALOG_DEFAULT_PAGE_SIZE: ${CATALOG_DEFAULT_PAGE_SIZE:-50}
+      CATALOG_MAX_PAGE_SIZE: ${CATALOG_MAX_PAGE_SIZE:-200}
+      CATALOG_PLANNING_BATCH_SIZE: ${CATALOG_PLANNING_BATCH_SIZE:-1000}
+      CATALOG_IMPORT_BATCH_SIZE: ${CATALOG_IMPORT_BATCH_SIZE:-500}
+      CATALOG_VERSION_RETENTION_COUNT: ${CATALOG_VERSION_RETENTION_COUNT:-10}
+      LOG_LEVEL: ${CATALOG_LOG_LEVEL:-INFO}
+    ports:
+      - "${CATALOG_METRICS_BIND_ADDRESS:-127.0.0.1}:${CATALOG_METRICS_PORT:-9102}:9102"
+    depends_on:
+      catalog-migrations:
+        condition: service_completed_successfully
     restart: unless-stopped
+
+  catalog-worker:
+    build:
+      context: ..
+      dockerfile: infra/docker/catalog-service.Dockerfile
+    image: farmplan/catalog-service:dev
+    command: ["python", "-m", "farmplan_catalog.worker"]
+    environment:
+      <<: *catalog-env
+      CATALOG_WORKER_METRICS_PORT: "9103"
+    volumes:
+      - ${CATALOG_DATASET_DIR:-../data/catalog}:/datasets:ro
+    healthcheck:
+      disable: true
+    depends_on:
+      catalog-service:
+        condition: service_started
+    restart: unless-stopped
+
+  # On-demand admin/import process, e.g.:
+  #   docker compose -f infra/compose.yaml run --rm catalog-admin import --dataset trefle:2026-12-10
+  catalog-admin:
+    build:
+      context: ..
+      dockerfile: infra/docker/catalog-service.Dockerfile
+    image: farmplan/catalog-service:dev
+    profiles: ["catalog-admin"]
+    entrypoint: ["python", "-m", "farmplan_catalog.cli"]
+    command: ["--help"]
+    environment:
+      <<: *catalog-env
+    volumes:
+      - ${CATALOG_DATASET_DIR:-../data/catalog}:/datasets:ro
+    healthcheck:
+      disable: true
+    depends_on:
+      catalog-migrations:
+        condition: service_completed_successfully
+    restart: "no"
 
   planning-service:
     build:

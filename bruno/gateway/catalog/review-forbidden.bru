@@ -1,0 +1,28 @@
+meta {
+  name: Review requires moderator
+  type: http
+  seq: 19
+}
+
+post {
+  url: {{gateway_url}}/api/v1/catalog/contributions/{{catalog_contribution_id}}/review
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{user_token}}
+}
+
+body:json {
+  {
+    "decision": "approve",
+    "expectedRevision": 1
+  }
+}
+
+tests {
+  test("regular users cannot moderate", function() {
+    expect(res.getStatus()).to.equal(403);
+  });
+}

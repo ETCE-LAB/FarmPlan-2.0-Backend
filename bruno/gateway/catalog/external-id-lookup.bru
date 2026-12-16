@@ -1,0 +1,18 @@
+meta {
+  name: Exact external ID lookup
+  type: http
+  seq: 27
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/plants/lookup?source=trefle&idType=trefle_species&externalId=1&pageSize=10
+  auth: none
+}
+
+tests {
+  test("lookup returns a bounded page, including empty matches", function() {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().data.length).to.be.at.most(10);
+    expect(res.getBody().catalogVersion).to.match(/^v\d+$/);
+  });
+}

@@ -1,0 +1,853 @@
+syntax = "proto3";
+
+package farmplan.catalog.v1;
+
+// Catalog Service contract (version 1).
+//
+// Caller identity is never part of a request message. Trusted internal callers (the
+// API Gateway on behalf of a verified user, or a service such as Planning) attach a
+// signed `x-farmplan-caller` metadata entry. The Catalog Service verifies the
+// signature, audience and expiry itself and enforces authorization for its own
+// resources; it does not need Identity to be running. Requests without a valid caller
+// context fail with UNAUTHENTICATED.
+//
+// Catalog versions are addressed by label ("v12"), sequence ("12"), or "latest"/"" for
+// the latest published version. Every response that reads versioned data echoes the
+// resolved label so that callers can pin subsequent requests to the same snapshot.
+//
+// Compatibility: fields are only ever added. Never renumber or reuse field numbers.
+service CatalogService {
+  // Plant management.
+  rpc CreatePlant(CreatePlantRequest) returns (Plant);
+  rpc GetPlant(GetPlantRequest) returns (Plant);
+  rpc UpdatePlant(UpdatePlantRequest) returns (Plant);
+  rpc DeletePlant(DeletePlantRequest) returns (DeletePlantResponse);
+  rpc ListPlants(ListPlantsRequest) returns (ListPlantsResponse);
+  rpc SearchPlants(SearchPlantsRequest) returns (SearchPlantsResponse);
+  rpc BatchGetPlants(BatchGetPlantsRequest) returns (BatchGetPlantsResponse);
+
+  // Plant properties and sources.
+  rpc GetPlantProperties(GetPlantPropertiesRequest) returns (GetPlantPropertiesResponse);
+  // Lists the property registry (definitions, units, categories, filterability).
+  rpc ListPlantProperties(ListPlantPropertiesRequest) returns (ListPlantPropertiesResponse);
+  rpc GetPlantPropertyHistory(GetPlantPropertyHistoryRequest) returns (GetPlantPropertyHistoryResponse);
+  rpc GetPlantSources(GetPlantSourcesRequest) returns (GetPlantSourcesResponse);
+
+  // Public, published Gold reads. Never include live heads or private overlays.
+  rpc GetCatalogOverview(GetCatalogOverviewRequest) returns (GetCatalogOverviewResponse);
+  rpc GetCatalogFilterOptions(GetCatalogFilterOptionsRequest) returns (GetCatalogFilterOptionsResponse);
+  rpc GetCatalogCompleteness(GetCatalogCompletenessRequest) returns (GetCatalogCompletenessResponse);
+  rpc LookupPlantsByExternalId(LookupPlantsByExternalIdRequest) returns (LookupPlantsByExternalIdResponse);
+
+  // Catalog versions.
+  rpc GetCatalogVersionDiff(GetCatalogVersionDiffRequest) returns (GetCatalogVersionDiffResponse);
+  rpc GetCatalogVersion(GetCatalogVersionRequest) returns (CatalogVersion);
+  rpc GetLatestCatalogVersion(GetLatestCatalogVersionRequest) returns (CatalogVersion);
+  rpc ListCatalogVersions(ListCatalogVersionsRequest) returns (ListCatalogVersionsResponse);
+
+  // Dataset administration (catalog administrators only).
+  rpc RegisterDataset(RegisterDatasetRequest) returns (Dataset);
+  rpc ListDatasets(ListDatasetsRequest) returns (ListDatasetsResponse);
+  rpc StartDatasetImport(StartDatasetImportRequest) returns (Job);
+  rpc GetImportStatus(GetJobRequest) returns (Job);
+  rpc ListDatasetImports(ListJobsRequest) returns (ListJobsResponse);
+  rpc CancelDatasetImport(CancelJobRequest) returns (Job);
+  rpc StartReindex(StartReindexRequest) returns (Job);
+  rpc GetReindexStatus(GetJobRequest) returns (Job);
+
+  // User contributions (plant data and site/soil uploads).
+  rpc CreateContribution(CreateContributionRequest) returns (Contribution);
+  rpc GetContribution(GetContributionRequest) returns (Contribution);
+  rpc UpdateContribution(UpdateContributionRequest) returns (Contribution);
+  rpc DeleteContribution(DeleteContributionRequest) returns (DeleteContributionResponse);
+  rpc ListContributions(ListContributionsRequest) returns (ListContributionsResponse);
+  rpc ReviewContribution(ReviewContributionRequest) returns (Contribution);
+
+  // Planning Service integration: algorithm-ready, version-pinned profiles.
+  rpc GetPlantProfile(GetPlantProfileRequest) returns (PlantProfile);
+  rpc BatchGetPlantProfiles(BatchGetPlantProfilesRequest) returns (BatchGetPlantProfilesResponse);
+  // Streams profiles ordered by plant id. Resume an interrupted stream with
+  // `start_after_id` set to the last received id and the same catalog version.
+  rpc StreamPlantProfiles(StreamPlantProfilesRequest) returns (stream PlantProfile);
+}
+
+// ----- Shared value types -----
+
+// ----- Published read models -----
+
+message CatalogCount {
+  string value = 1;
+  int64 plant_count = 2;
+}
+
+message CatalogPlantSummary {
+  string id = 1;
+  string scientific_name = 2;
+  string common_name = 3;
+  string stratum = 4;
+  optional double avg_height_cm = 5;
+  optional double calories_per_kg = 6;
+}
+
+// Taken only from references frozen into the published profiles, not live sources
+// or dataset registrations. An empty license means unknown, not permission to reuse.
+message CatalogSourceMetadata {
+  string source = 1;
+  string license = 2;
+  string license_url = 3;
+  string citation = 4;
+  int64 plant_count = 5;
+}
+
+message GetCatalogOverviewRequest { string catalog_version = 1; }
+message GetCatalogOverviewResponse {
+  string catalog_version = 1;
+  string snapshot_at = 2;
+  int64 plant_count = 3;
+  int64 stratum_count = 4;
+  int64 hardiness_zone_count = 5;
+  // Mean of known values only, rounded to 2 decimals (half away from zero).
+  // Absent when no value is known; zero is a known value, never an unknown default.
+  optional double mean_height_cm = 6;
+  optional double mean_calories_per_kg = 7;
+  int64 height_known_count = 8;
+  int64 calories_known_count = 9;
+  // First 14 by (name_sort, plant_id); top 10 positive calories by
+  // (calories_per_kg DESC, name_sort, plant_id). These are not activity logs.
+  repeated CatalogPlantSummary first_plants = 10;
+  repeated CatalogPlantSummary top_calorie_plants = 11;
+  // At most 200 distinct strata / metadata combinations, sorted lexically.
+  repeated CatalogCount strata = 12;
+  bool strata_truncated = 13;
+  repeated CatalogSourceMetadata sources = 14;
+  bool sources_truncated = 15;
+}
+
+message GetCatalogFilterOptionsRequest {
+  string catalog_version = 1;
+  // family (default), genus, rank, source, origin, native_region, or a
+  // filterable text/boolean/text_list property code (e.g. stratum, hardiness_zone).
+  // There are deliberately no search/filter parameters: options are dataset-wide.
+  string facet = 2;
+  int32 page_size = 3;
+  string page_token = 4;
+}
+message GetCatalogFilterOptionsResponse {
+  string catalog_version = 1;
+  string facet = 2;
+  // Exact stored values, ordered using PostgreSQL C collation. A plant counts
+  // once per distinct option; unknown/null/empty strings are omitted.
+  repeated CatalogCount options = 3;
+  string next_page_token = 4;
+  bool has_more = 5;
+  int32 page_size = 6;
+}
+
+message CatalogPropertyCompleteness {
+  string code = 1;
+  string category = 2;
+  int64 known_count = 3;
+  int64 unknown_count = 4;
+}
+message CatalogPlanningDataGroup {
+  string code = 1;
+  // All required properties must have a non-null canonical Gold value.
+  repeated string required_properties = 2;
+  int64 usable_count = 3;
+  int64 incomplete_count = 4;
+}
+message GetCatalogCompletenessRequest { string catalog_version = 1; }
+message GetCatalogCompletenessResponse {
+  string catalog_version = 1;
+  int64 plant_count = 2;
+  // Every registry property, in registry order. Known means a selected non-null
+  // canonical Gold value; zero, false and empty lists are known. Not verification.
+  repeated CatalogPropertyCompleteness properties = 3;
+  // Data availability only, NOT scientific suitability, site compatibility,
+  // safe spacing, or a promise that an algorithm can use these data unchanged.
+  repeated CatalogPlanningDataGroup planning_groups = 4;
+  string definition = 5;
+}
+
+message LookupPlantsByExternalIdRequest {
+  // All three are required, case-sensitive exact matches after outer whitespace
+  // trimming. IDs are never parsed as regexes or conflated across sources/types.
+  string source = 1;
+  string id_type = 2;
+  string external_id = 3;
+  string catalog_version = 4;
+  int32 page_size = 5;
+  string page_token = 6;
+  PlantView view = 7;
+}
+message LookupPlantsByExternalIdResponse {
+  // Zero matches returns an empty list. Ambiguity returns ALL matching plants
+  // across keyset pages, ordered by plant_id, never an arbitrary first match.
+  repeated Plant plants = 1;
+  string catalog_version = 2;
+  string next_page_token = 3;
+  bool has_more = 4;
+  int32 page_size = 5;
+  optional int64 total_count = 6;
+}
+
+message CatalogDiffVersion {
+  string id = 1;
+  string label = 2;
+  int64 sequence = 3;
+  string snapshot_at = 4;
+}
+message CatalogVersionDiffEntry {
+  string plant_id = 1;
+  string change_type = 2;  // added | removed | changed
+  // Sorted allowlisted identity keys / registry property codes, never raw values.
+  // Property keys compare the complete selected entry, including provenance.
+  // Added/removed plants compare their published profile against an empty one.
+  repeated string changed_identity_keys = 3;
+  repeated string changed_property_keys = 4;
+  // A changed hash with identical canonical property values/units and identical
+  // profile content after excluding properties/sources/references/unknown. This
+  // includes property provenance and reference-only changes, NOT changed names,
+  // distributions, identity or canonical property values. A subset of changed.
+  bool provenance_only = 5;
+  // Other non-provenance content (e.g. names/distributions/schema) differs.
+  bool other_fields_changed = 6;
+}
+message GetCatalogVersionDiffRequest {
+  // Both required; published version label, sequence, UUID or "latest". Reverse
+  // and identical-version comparisons are allowed. No live/admin preview mode.
+  string from_version = 1;
+  string to_version = 2;
+  int32 page_size = 3;
+  string page_token = 4;
+}
+message GetCatalogVersionDiffResponse {
+  CatalogDiffVersion from_version = 1;
+  CatalogDiffVersion to_version = 2;
+  // Dataset-wide counts, independent of the current entry page. Every changed
+  // profile hash counts, including provenance-only changes; unchanged hashes do not.
+  int64 added_count = 3;
+  int64 removed_count = 4;
+  int64 changed_count = 5;
+  int64 provenance_only_count = 6;
+  repeated CatalogVersionDiffEntry entries = 7;
+  string next_page_token = 8;
+  bool has_more = 9;
+  int32 page_size = 10;
+}
+
+// Diff pages are ordered by plant_id. Tokens bind BOTH resolved version UUIDs and
+// caller scope. Continuations must pin from_version/to_version to returned labels
+// or UUIDs; moving "latest" invalidates the old token rather than mixing snapshots.
+
+// Paged read-model continuations must pin catalog_version to the returned label.
+// Tokens bind the resolved version, facet/ID query and caller authorization scope.
+
+message StringList { repeated string values = 1; }
+message IntList { repeated int32 values = 1; }
+
+// A resolved (canonical) property value. `known == false` means the catalog has no
+// value; no value field is set and callers must not substitute a default.
+message PropertyValue {
+  string code = 1;
+  string category = 2;
+  bool known = 3;
+  oneof value {
+    double number = 4;
+    string text = 5;
+    bool boolean = 6;
+    StringList texts = 7;
+    IntList integers = 8;
+  }
+  string unit = 9;
+  // Provenance of the selected value.
+  string source = 10;
+  string observation_id = 11;
+  // Number of other current observations (from other sources) for this property.
+  int32 alternative_count = 12;
+  // True when the value comes from a verified or official source.
+  bool verified = 13;
+}
+
+// A property value supplied by a caller (plant creation, updates, contributions).
+// `unit` is the unit of the supplied number; it is converted to the canonical unit.
+message PropertyInput {
+  string code = 1;
+  oneof value {
+    double number = 2;
+    string text = 3;
+    bool boolean = 4;
+    StringList texts = 5;
+    IntList integers = 6;
+  }
+  string unit = 7;
+}
+
+message PlantName {
+  string name = 1;
+  string kind = 2;      // scientific | common | synonym
+  string language = 3;  // BCP-47-like code from the source, empty if unknown
+  string source = 4;
+}
+
+message ExternalReference {
+  string source = 1;        // catalog data source code, e.g. "trefle"
+  string id_type = 2;       // e.g. trefle_species, wfo, ipni, gbif, powo
+  string external_id = 3;
+  string url = 4;
+  string citation = 5;
+  string license = 6;
+  string license_url = 7;
+}
+
+message Distribution {
+  string region = 1;
+  string region_code = 2;     // TDWG level-3 code when available
+  string establishment = 3;   // native | introduced | doubtful | absent | extinct
+  string source = 4;
+}
+
+enum PlantView {
+  PLANT_VIEW_UNSPECIFIED = 0;  // treated as BASIC for lists, FULL for single reads
+  PLANT_VIEW_BASIC = 1;        // identity, taxonomy and resolved properties
+  PLANT_VIEW_FULL = 2;         // adds names, synonyms, references and distribution
+}
+
+enum PlantScope {
+  PLANT_SCOPE_UNSPECIFIED = 0;  // published catalog (version-pinned)
+  PLANT_SCOPE_CATALOG = 1;
+  PLANT_SCOPE_MINE = 2;         // caller's own user plants (live, not versioned)
+}
+
+message Plant {
+  string id = 1;
+  string scientific_name = 2;
+  string common_name = 3;
+  string family = 4;
+  string family_common_name = 5;
+  string genus = 6;
+  string rank = 7;
+  string author = 8;
+  optional int32 publication_year = 9;
+  string origin = 10;          // imported | official | user
+  string visibility = 11;      // public | private
+  string review_status = 12;   // not_required | pending | verified | rejected
+  string owner_id = 13;        // only returned to the owner and administrators
+  repeated PropertyValue properties = 14;
+  repeated string unknown_properties = 15;
+  repeated string sources = 16;
+  string catalog_version = 17; // empty for live (unversioned) user plants
+  string created_at = 18;
+  string updated_at = 19;
+  repeated PlantName names = 20;               // FULL view only
+  repeated ExternalReference references = 21;  // FULL view only
+  repeated Distribution distributions = 22;    // FULL view only
+  int32 revision = 23;
+  // True when the caller's own private observations were overlaid on the catalog
+  // profile. Overlays never change the published version.
+  bool has_private_overlay = 24;
+}
+
+message RangeFilter {
+  string property = 1;
+  optional double min = 2;
+  optional double max = 3;
+}
+
+message ValueFilter {
+  string property = 1;
+  repeated string any_of = 2;  // booleans as "true"/"false"
+}
+
+message PlantFilter {
+  repeated string families = 1;
+  repeated string genera = 2;
+  repeated string ranks = 3;
+  repeated RangeFilter ranges = 4;
+  repeated ValueFilter values = 5;
+  repeated string has_properties = 6;
+  repeated string missing_properties = 7;
+  repeated string sources = 8;
+  repeated string origins = 9;
+  repeated string native_region_codes = 10;  // TDWG level-3 codes
+}
+
+// ----- Plants -----
+
+message CreatePlantRequest {
+  string scientific_name = 1;
+  string common_name = 2;
+  string family = 3;
+  string genus = 4;
+  string rank = 5;
+  string visibility = 6;  // private (default) | public (enters moderation)
+  repeated PropertyInput properties = 7;
+  string note = 8;
+  string reference = 9;   // citation or URL supporting the data
+}
+
+message GetPlantRequest {
+  string id = 1;
+  string catalog_version = 2;
+  PlantView view = 3;
+}
+
+message UpdatePlantRequest {
+  string id = 1;
+  optional string scientific_name = 2;
+  optional string common_name = 3;
+  optional string family = 4;
+  optional string genus = 5;
+  optional string visibility = 6;
+  repeated PropertyInput set_properties = 7;
+  repeated string clear_properties = 8;  // retracts the caller's own values only
+  int32 expected_revision = 9;           // optimistic concurrency; 0 skips the check
+  string note = 10;
+}
+
+message DeletePlantRequest {
+  string id = 1;
+  int32 expected_revision = 2;
+}
+message DeletePlantResponse { bool deleted = 1; }
+
+message ListPlantsRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+  string catalog_version = 3;
+  PlantFilter filter = 4;
+  string order_by = 5;   // scientific_name (default) | -scientific_name
+  PlantView view = 6;
+  bool include_total = 7;
+  PlantScope scope = 8;
+}
+
+message ListPlantsResponse {
+  repeated Plant plants = 1;
+  string next_page_token = 2;
+  string catalog_version = 3;
+  bool has_more = 4;
+  optional int64 total_count = 5;
+  int32 page_size = 6;
+}
+
+enum SearchMode {
+  SEARCH_MODE_UNSPECIFIED = 0;  // AUTO
+  SEARCH_MODE_AUTO = 1;         // full-text with typo-tolerant fallback
+  SEARCH_MODE_FULLTEXT = 2;
+  SEARCH_MODE_FUZZY = 3;
+}
+
+message SearchPlantsRequest {
+  string query = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  string catalog_version = 4;
+  PlantFilter filter = 5;
+  PlantView view = 6;
+  bool include_total = 7;
+  SearchMode mode = 8;
+}
+
+message SearchResult {
+  Plant plant = 1;
+  double score = 2;
+  string match_type = 3;  // exact | prefix | fulltext | fuzzy
+}
+
+message SearchPlantsResponse {
+  repeated SearchResult results = 1;
+  string next_page_token = 2;
+  string catalog_version = 3;
+  bool has_more = 4;
+  optional int64 total_count = 5;
+  int32 page_size = 6;
+}
+
+message BatchGetPlantsRequest {
+  repeated string ids = 1;
+  string catalog_version = 2;
+  PlantView view = 3;
+}
+
+message BatchGetPlantsResponse {
+  repeated Plant plants = 1;
+  repeated string missing_ids = 2;
+  string catalog_version = 3;
+}
+
+// ----- Properties and sources -----
+
+message PropertyDefinition {
+  string code = 1;
+  string category = 2;
+  string value_type = 3;  // number | integer | text | boolean | text_list | month_list
+  string unit = 4;
+  string description = 5;
+  optional double min_value = 6;
+  optional double max_value = 7;
+  repeated string allowed_values = 8;
+  bool filterable = 9;
+}
+
+message PropertyObservation {
+  string id = 1;
+  string code = 2;
+  oneof value {
+    double number = 3;
+    string text = 4;
+    bool boolean = 5;
+    StringList texts = 6;
+    IntList integers = 7;
+  }
+  string unit = 8;
+  string source = 9;
+  string dataset_id = 10;
+  string contribution_id = 11;
+  string external_id = 12;
+  optional int32 quality = 13;
+  int32 revision = 14;
+  string status = 15;        // active | pending | private | rejected | retracted
+  string recorded_at = 16;
+  string superseded_at = 17; // empty for the current revision
+  string valid_from = 18;
+  string valid_to = 19;
+  bool selected = 20;        // chosen by conflict resolution for the resolved profile
+  string original_json = 21; // value and unit exactly as supplied by the source
+}
+
+message GetPlantPropertiesRequest {
+  string plant_id = 1;
+  string catalog_version = 2;
+  repeated string categories = 3;
+  repeated string properties = 4;
+}
+
+message GetPlantPropertiesResponse {
+  string plant_id = 1;
+  string catalog_version = 2;
+  repeated PropertyValue properties = 3;
+  repeated string unknown_properties = 4;
+  // All observations that were current at the version snapshot, from every source.
+  repeated PropertyObservation observations = 5;
+}
+
+message ListPlantPropertiesRequest { repeated string categories = 1; }
+message ListPlantPropertiesResponse { repeated PropertyDefinition properties = 1; }
+
+message GetPlantPropertyHistoryRequest {
+  string plant_id = 1;
+  string property = 2;         // optional; empty for all properties
+  repeated string sources = 3;
+  int32 page_size = 4;
+  string page_token = 5;
+}
+
+message GetPlantPropertyHistoryResponse {
+  repeated PropertyObservation observations = 1;
+  string next_page_token = 2;
+  bool has_more = 3;
+}
+
+message DataSource {
+  string code = 1;
+  string name = 2;
+  string kind = 3;  // external_dataset | official | community | user | system
+  int32 priority = 4;
+  string license = 5;
+  string license_url = 6;
+  string attribution = 7;
+  string homepage_url = 8;
+  bool redistribution_allowed = 9;
+}
+
+message PlantSource {
+  DataSource source = 1;
+  int64 observation_count = 2;
+  repeated string dataset_ids = 3;
+  repeated ExternalReference references = 4;
+}
+
+message GetPlantSourcesRequest { string plant_id = 1; }
+message GetPlantSourcesResponse {
+  string plant_id = 1;
+  repeated PlantSource sources = 2;
+}
+
+// ----- Catalog versions -----
+
+message CatalogVersion {
+  string id = 1;
+  string label = 2;
+  int64 sequence = 3;
+  string status = 4;  // building | published | failed | retired
+  string created_at = 5;
+  string published_at = 6;
+  string snapshot_at = 7;
+  repeated string dataset_ids = 8;
+  int64 plant_count = 9;
+  int64 changed_count = 10;
+  int64 removed_count = 11;
+  string notes = 12;
+  bool is_latest = 13;
+}
+
+message GetCatalogVersionRequest { string version = 1; }
+message GetLatestCatalogVersionRequest {}
+
+message ListCatalogVersionsRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+  repeated string statuses = 3;  // non-published statuses require administrator rights
+}
+
+message ListCatalogVersionsResponse {
+  repeated CatalogVersion versions = 1;
+  string next_page_token = 2;
+  bool has_more = 3;
+}
+
+// ----- Datasets and jobs -----
+
+message DatasetFile {
+  string role = 1;        // adapter-defined, e.g. summary | detail for Trefle
+  string path = 2;        // relative to the configured dataset root; never absolute
+  string sha256 = 3;      // optional expected digest; computed on import when omitted
+  optional int64 size_bytes = 4; // optional expected byte count, including an explicit zero
+}
+
+message Dataset {
+  string id = 1;
+  string source = 2;
+  string adapter = 3;
+  string name = 4;
+  string version_label = 5;
+  string status = 6;  // registered | validated | imported | failed | retired
+  repeated DatasetFile files = 7;
+  string checksum = 8;
+  map<string, int64> record_counts = 9;
+  string license = 10;
+  string license_url = 11;
+  string attribution = 12;
+  bool redistribution_allowed = 13;
+  string registered_at = 14;
+  string validated_at = 15;
+}
+
+message RegisterDatasetRequest {
+  string source = 1;
+  string adapter = 2;
+  string name = 3;
+  string version_label = 4;
+  repeated DatasetFile files = 5;  // role and path only
+  string license = 6;
+  string license_url = 7;
+  string attribution = 8;
+  bool redistribution_allowed = 9;
+}
+
+message ListDatasetsRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+  string source = 3;
+}
+
+message ListDatasetsResponse {
+  repeated Dataset datasets = 1;
+  string next_page_token = 2;
+  bool has_more = 3;
+}
+
+message JobProgress {
+  int64 records_read = 1;
+  int64 records_written = 2;
+  int64 records_unchanged = 3;
+  int64 records_failed = 4;
+  int64 records_total = 5;  // 0 when unknown
+  double records_per_second = 6;
+}
+
+message Job {
+  string id = 1;
+  string kind = 2;     // import | reprocess | reindex
+  string dataset_id = 3;
+  string status = 4;   // queued | running | succeeded | failed | cancelled
+  string stage = 5;
+  JobProgress progress = 6;
+  bool cancel_requested = 7;
+  string error_code = 8;
+  string error_message = 9;
+  string created_at = 10;
+  string started_at = 11;
+  string finished_at = 12;
+  string heartbeat_at = 13;
+  string catalog_version = 14;  // published version label, if any
+  map<string, string> options = 15;
+  int32 attempt = 16;
+}
+
+message StartDatasetImportRequest {
+  string dataset_id = 1;
+  bool reprocess = 2;      // rebuild silver/gold from stored raw records only
+  bool skip_publish = 3;   // stop after normalization without publishing a version
+}
+
+message GetJobRequest { string job_id = 1; }
+message CancelJobRequest { string job_id = 1; }
+
+message ListJobsRequest {
+  string dataset_id = 1;
+  repeated string statuses = 2;
+  string kind = 3;
+  int32 page_size = 4;
+  string page_token = 5;
+}
+
+message ListJobsResponse {
+  repeated Job jobs = 1;
+  string next_page_token = 2;
+  bool has_more = 3;
+}
+
+message StartReindexRequest {
+  // search: rebuild derived search representations of retained versions and run
+  //         database maintenance; versions keep their content.
+  // full:   re-resolve canonical profiles and publish a new catalog version.
+  string mode = 1;
+  bool skip_publish = 2;
+}
+
+// ----- Contributions -----
+
+message PlantContributionPayload {
+  string scientific_name = 1;
+  string common_name = 2;
+  string family = 3;
+  string genus = 4;
+  repeated PropertyInput properties = 5;
+  string note = 6;
+  string reference = 7;
+}
+
+// Draw.io `user_contribution`: site/soil data uploaded by contributors.
+message SiteContributionPayload {
+  string field_name = 1;
+  optional double latitude = 2;
+  optional double longitude = 3;
+  string soil_type = 4;
+  // Opaque storage reference (for example "media:<id>"); never a server path.
+  string file_path = 5;
+}
+
+message Contribution {
+  string id = 1;
+  string type = 2;        // plant | site
+  string kind = 3;        // plant: new_plant | add_property | correction; site: site_data
+  string owner_id = 4;
+  string plant_id = 5;
+  string visibility = 6;  // private | public
+  string status = 7;      // private | pending | approved | rejected | withdrawn
+  oneof payload {
+    PlantContributionPayload plant = 8;
+    SiteContributionPayload site = 9;
+  }
+  string review_note = 10;
+  string reviewed_by = 11;
+  string reviewed_at = 12;
+  string created_at = 13;
+  string updated_at = 14;
+  int32 revision = 15;
+  bool verified = 16;
+}
+
+message CreateContributionRequest {
+  string kind = 1;
+  string plant_id = 2;
+  string visibility = 3;
+  oneof payload {
+    PlantContributionPayload plant = 4;
+    SiteContributionPayload site = 5;
+  }
+}
+
+message GetContributionRequest { string id = 1; }
+
+message UpdateContributionRequest {
+  string id = 1;
+  int32 expected_revision = 2;
+  optional string visibility = 3;
+  oneof payload {
+    PlantContributionPayload plant = 4;
+    SiteContributionPayload site = 5;
+  }
+}
+
+message DeleteContributionRequest { string id = 1; }
+message DeleteContributionResponse { bool deleted = 1; }
+
+message ListContributionsRequest {
+  string scope = 1;  // mine (default) | public | review_queue (moderators)
+  string type = 2;
+  repeated string statuses = 3;
+  string plant_id = 4;
+  int32 page_size = 5;
+  string page_token = 6;
+}
+
+message ListContributionsResponse {
+  repeated Contribution contributions = 1;
+  string next_page_token = 2;
+  bool has_more = 3;
+}
+
+message ReviewContributionRequest {
+  string id = 1;
+  string decision = 2;  // approve | reject
+  string note = 3;
+  int32 expected_revision = 4; // required positive revision of the content actually reviewed
+}
+
+// ----- Planning integration -----
+
+message PlantProfile {
+  string plant_id = 1;
+  string catalog_version = 2;
+  string scientific_name = 3;
+  string common_name = 4;
+  string family = 5;
+  string genus = 6;
+  string rank = 7;
+  repeated PropertyValue properties = 8;
+  repeated string unknown_properties = 9;
+  string profile_hash = 10;
+  repeated string sources = 11;
+}
+
+message GetPlantProfileRequest {
+  string plant_id = 1;
+  string catalog_version = 2;
+  repeated string categories = 3;
+  repeated string properties = 4;
+}
+
+message BatchGetPlantProfilesRequest {
+  repeated string plant_ids = 1;
+  string catalog_version = 2;
+  repeated string categories = 3;
+  repeated string properties = 4;
+}
+
+message BatchGetPlantProfilesResponse {
+  repeated PlantProfile profiles = 1;
+  repeated string missing_ids = 2;
+  string catalog_version = 3;
+}
+
+message StreamPlantProfilesRequest {
+  string catalog_version = 1;
+  PlantFilter filter = 2;
+  repeated string categories = 3;
+  repeated string properties = 4;
+  int32 batch_size = 5;
+  string start_after_id = 6;
+}

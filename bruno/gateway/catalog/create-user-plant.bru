@@ -1,0 +1,38 @@
+meta {
+  name: Create private user plant
+  type: http
+  seq: 14
+}
+
+post {
+  url: {{gateway_url}}/api/v1/catalog/plants
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{user_token}}
+}
+
+body:json {
+  {
+    "scientificName": "Bruno testplant {{$timestamp}}",
+    "commonName": "Bruno plant",
+    "visibility": "private",
+    "properties": [
+      {"code": "max_height_cm", "value": 120, "unit": "cm"},
+      {"code": "edible", "value": true}
+    ]
+  }
+}
+
+tests {
+  test("user plant is created private and owned", function() {
+    expect(res.getStatus()).to.equal(201);
+    const body = res.getBody();
+    expect(body.origin).to.equal("user");
+    expect(body.visibility).to.equal("private");
+    bru.setVar("catalog_user_plant_id", body.id);
+    bru.setVar("catalog_user_plant_revision", body.revision);
+  });
+}

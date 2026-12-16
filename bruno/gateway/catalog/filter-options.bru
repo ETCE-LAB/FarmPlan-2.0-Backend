@@ -1,0 +1,19 @@
+meta {
+  name: Dataset-wide family options
+  type: http
+  seq: 24
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/filter-options?facet=family&pageSize=10
+  auth: none
+}
+
+tests {
+  test("options are bounded and versioned", function() {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().facet).to.equal("family");
+    expect(res.getBody().data.length).to.be.at.most(10);
+    expect(res.getBody().catalogVersion).to.match(/^v\d+$/);
+  });
+}

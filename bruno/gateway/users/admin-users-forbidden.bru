@@ -1,0 +1,21 @@
+meta {
+  name: User list requires admin
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{gateway_url}}/api/v1/admin/users
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{user_token}}
+}
+
+tests {
+  test("regular users cannot list users", function() {
+    expect(res.getStatus()).to.equal(403);
+    expect(res.getBody().error.details[0].code).to.equal("admin_required");
+  });
+}

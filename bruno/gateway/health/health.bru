@@ -17,5 +17,26 @@ tests {
     ["gateway", "identity", "farm", "catalog", "planning", "analysis", "media"].forEach(function(name) {
       expect(services[name]).to.equal("ok");
     });
+    const details = res.getBody().details;
+    ["identity", "farm", "catalog"].forEach(function(name) {
+      const service = details[name];
+      expect(service.status).to.equal("ok");
+      expect(service.liveness).to.equal("ok");
+      expect(service.readiness).to.equal("ok");
+      expect(service.uptimeSeconds).to.be.at.least(0);
+      expect(service.latencyMs).to.be.at.least(0);
+      expect(service.checkedAt).to.be.a("string");
+      if (service.storageBackend === "json") {
+        expect(name).to.equal("farm");
+        expect(service.persistent).to.equal(false);
+        expect(service.checks.storage.status).to.equal("ok");
+        expect(service.checks.schema.status).to.equal("skipped");
+      } else {
+        expect(service.storageBackend).to.equal("postgres");
+        expect(service.persistent).to.equal(true);
+        expect(service.checks.database.status).to.equal("ok");
+        expect(service.checks.schema.status).to.equal("ok");
+      }
+    });
   });
 }

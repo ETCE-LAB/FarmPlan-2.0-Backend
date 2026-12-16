@@ -1,0 +1,17 @@
+meta {
+  name: Plant sources
+  type: http
+  seq: 10
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/plants/{{catalog_plant_id}}/sources
+  auth: none
+}
+
+tests {
+  test("sources include external references", function() {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().sources.length).to.be.greaterThan(0);
+  });
+}

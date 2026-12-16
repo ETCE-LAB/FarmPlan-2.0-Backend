@@ -58,3 +58,8 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+
+# Catalog datasets (large, licence-restricted exports; mounted read-only at runtime)
+/plants.json
+/plant_details.json
+/data/

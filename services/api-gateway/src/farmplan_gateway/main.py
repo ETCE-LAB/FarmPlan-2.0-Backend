@@ -7,7 +7,7 @@ import os
 import re
 import sys
 from datetime import datetime
-from typing import Annotated, NoReturn
+from typing import Annotated, Literal, NoReturn
 
 import grpc
 from grpc_health.v1 import health_pb2, health_pb2_grpc
@@ -20,8 +20,12 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
+from catalog.v1 import catalog_pb2, catalog_pb2_grpc
 from farm.v1 import farm_pb2, farm_pb2_grpc
 from identity.v1 import identity_pb2, identity_pb2_grpc
+
+from farmplan_gateway import caller_context
+from farmplan_gateway.health_checks import check_service_diagnostics
 
 IDENTITY_SERVICE_ADDRESS = os.environ.get("IDENTITY_SERVICE_ADDRESS", "identity-service:50051")
 KNOWN_MODULES = {"farms", "catalog", "planning", "analysis", "media"}
@@ -44,6 +48,11 @@ security = HTTPBearer(auto_error=False)
 APP_ENV = os.environ.get("APP_ENV", "development").strip().lower()
 if APP_ENV not in {"development", "test", "production"}:
     raise RuntimeError("APP_ENV must be development, test, or production.")
+CATALOG_SERVICE_ADDRESS = os.environ.get("CATALOG_SERVICE_ADDRESS", "catalog-service:50051")
+catalog_channel = grpc.insecure_channel(CATALOG_SERVICE_ADDRESS, options=[
+    ("grpc.max_receive_message_length", 32 * 1024 * 1024)])
+catalog_client = catalog_pb2_grpc.CatalogServiceStub(catalog_channel)
+INTERNAL_AUTH_SECRET = caller_context.load_secret(APP_ENV)
 class ErrorDetail(BaseModel):
     path: str
     code: str
@@ -65,6 +74,7 @@ class UserResponse(BaseModel):
     email: str
     displayName: str
     accountType: str
+    role: str = "user"
     createdAt: str
     updatedAt: str
 
@@ -144,7 +154,7 @@ def error_response(status_code, details=None, headers=None):
 
 @app.exception_handler(StarletteHTTPException)
 async def http_error_handler(request, exc):
-    details = exc.detail.get("validation_details") if exc.status_code == 422 and isinstance(exc.detail, dict) else None
+    details = exc.detail.get("validation_details") if isinstance(exc.detail, dict) else None
     return error_response(exc.status_code, details=details, headers=exc.headers)
 
 
@@ -159,7 +169,8 @@ async def grpc_error_handler(request, exc):
     try:
         raise_http_error(exc)
     except HTTPException as error:
-        return error_response(error.status_code)
+        details = error.detail.get("validation_details") if isinstance(error.detail, dict) else None
+        return error_response(error.status_code, details=details)
 
 
 @app.exception_handler(Exception)
@@ -187,6 +198,34 @@ class RegisterRequest(BaseModel):
         if not value:
             raise ValueError("must not be blank")
         return value
+
+
+class SetupRequest(RegisterRequest):
+    model_config = ConfigDict(extra="forbid")
+    publicRegistrationEnabled: bool = True
+    setupToken: str = Field(default="", max_length=256)
+
+
+class SetupStatusResponse(BaseModel):
+    setupRequired: bool
+    setupTokenRequired: bool
+    publicRegistrationEnabled: bool
+
+
+class RoleUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: Literal["user", "moderator", "admin"]
+
+
+class InstanceSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    publicRegistrationEnabled: bool | None = None
+
+
+class InstanceSettingsResponse(BaseModel):
+    publicRegistrationEnabled: bool
+    setupCompletedAt: str
+    updatedAt: str
 
 
 class LoginRequest(BaseModel):
@@ -298,11 +337,22 @@ class FarmUpdateRequest(BaseModel):
         return self
 
 
+def upstream_reason(error: grpc.RpcError) -> str | None:
+    """Machine-readable reason from structured upstream details; free text is never forwarded."""
+    try:
+        payload = json.loads(error.details() or "")
+    except (TypeError, ValueError):
+        return None
+    reason = payload.get("reason") if isinstance(payload, dict) else None
+    return reason if isinstance(reason, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", reason) else None
+
+
 def raise_http_error(error: grpc.RpcError) -> NoReturn:
     code = error.code()
     mapping = {
         grpc.StatusCode.INVALID_ARGUMENT: status.HTTP_400_BAD_REQUEST,
         grpc.StatusCode.ALREADY_EXISTS: status.HTTP_409_CONFLICT,
+        grpc.StatusCode.FAILED_PRECONDITION: status.HTTP_409_CONFLICT,
         grpc.StatusCode.UNAUTHENTICATED: status.HTTP_401_UNAUTHORIZED,
         grpc.StatusCode.NOT_FOUND: status.HTTP_404_NOT_FOUND,
         grpc.StatusCode.PERMISSION_DENIED: status.HTTP_403_FORBIDDEN,
@@ -310,15 +360,18 @@ def raise_http_error(error: grpc.RpcError) -> NoReturn:
         grpc.StatusCode.DEADLINE_EXCEEDED: 504,
         grpc.StatusCode.RESOURCE_EXHAUSTED: 429,
     }
+    reason = upstream_reason(error)
     raise HTTPException(
         status_code=mapping.get(code, status.HTTP_502_BAD_GATEWAY),
-        detail="Service request failed.",
+        detail={"validation_details": [{"path": "", "code": reason, "message": "Request rejected."}]}
+        if reason else "Service request failed.",
     ) from error
 
 
 def profile_payload(user):
     return dict(id=user.user_id, email=user.email, displayName=user.display_name,
-                accountType=user.account_type, createdAt=user.created_at, updatedAt=user.updated_at)
+                accountType=user.account_type,
+                role=user.role or ("guest" if user.account_type == "guest" else "user"), createdAt=user.created_at, updatedAt=user.updated_at)
 
 
 def auth_payload(response, http_response):
@@ -376,10 +429,28 @@ async def current_user(
         raise_http_error(error)
 
 
+ANONYMOUS_USER = identity_pb2.UserProfile(user_id="anonymous", display_name="Anonymous",
+                                          account_type="anonymous", role="anonymous")
+
+
+async def optional_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> identity_pb2.UserProfile:
+    """Identity-verified user, or the anonymous caller when no bearer token is sent.
+
+    A token that is present but invalid is still rejected with 401 instead of being
+    silently downgraded, so clients notice expired sessions.
+    """
+    if credentials is None:
+        return ANONYMOUS_USER
+    return await current_user(credentials)
+
+
 def require_module(module_id: str, account_type: str) -> None:
     if module_id not in KNOWN_MODULES or module_id not in ENABLED_MODULES:
         raise HTTPException(status_code=404, detail="Module is not currently available.")
-    if account_type == "guest" and module_id not in GUEST_ENABLED_MODULES:
+    # Anonymous callers have no account either: they follow the guest module switch.
+    if account_type in ("guest", "anonymous") and module_id not in GUEST_ENABLED_MODULES:
         raise HTTPException(status_code=403, detail="This module requires an account.")
 
 
@@ -406,9 +477,10 @@ HEALTH_CHECK_TIMEOUT = 1.0
 HEALTH_SERVICE_ADDRESSES = {
     "identity": IDENTITY_SERVICE_ADDRESS,
     "farm": FARM_SERVICE_ADDRESS,
+    "catalog": CATALOG_SERVICE_ADDRESS,
     **{
         name: os.environ.get(f"{name.upper()}_SERVICE_ADDRESS", f"{name}-service:50051")
-        for name in ("catalog", "planning", "analysis", "media")
+        for name in ("planning", "analysis", "media")
     },
 }
 
@@ -428,15 +500,24 @@ async def check_service_health(address: str) -> str:
 
 @app.get("/health", tags=["health"], responses={503: {"description": "A service is not serving"}})
 async def health() -> JSONResponse:
-    """Process health only; not database readiness or domain capability verification."""
-    results = await asyncio.gather(*(
-        check_service_health(address) for address in HEALTH_SERVICE_ADDRESSES.values()
-    ))
-    services = {"gateway": "ok", **dict(zip(HEALTH_SERVICE_ADDRESSES, results))}
+    """Service-owned readiness for implemented domains; placeholders expose liveness only."""
+    results = dict(zip(HEALTH_SERVICE_ADDRESSES, await asyncio.gather(*(
+        check_service_diagnostics(address) if name in {"identity", "farm", "catalog"}
+        else check_service_health(address)
+        for name, address in HEALTH_SERVICE_ADDRESSES.items()
+    ))))
+    services = {"gateway": "ok", **{
+        name: result["status"] if isinstance(result, dict) else result
+        for name, result in results.items()
+    }}
     healthy = all(value == "ok" for value in services.values())
     return JSONResponse(
         status_code=200 if healthy else 503,
-        content={"status": "ok" if healthy else "error", "service": "api-gateway", "services": services},
+        headers={"Cache-Control": "no-store"},
+        content={
+            "status": "ok" if healthy else "error", "service": "api-gateway", "services": services,
+            "details": {name: result for name, result in results.items() if isinstance(result, dict)},
+        },
     )
 
 

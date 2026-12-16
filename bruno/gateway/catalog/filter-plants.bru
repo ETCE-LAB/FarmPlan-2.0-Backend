@@ -1,0 +1,21 @@
+meta {
+  name: Filter plants by range and region
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/plants?pageSize=10&range=max_height_cm:100:5000&hasProperty=abs_min_ph
+  auth: none
+}
+
+tests {
+  test("filtered page returns only matching plants", function() {
+    expect(res.getStatus()).to.equal(200);
+    for (const plant of res.getBody().data) {
+      const height = plant.properties.find((p) => p.code === "max_height_cm");
+      expect(height.known).to.equal(true);
+      expect(height.number).to.be.within(100, 5000);
+    }
+  });
+}

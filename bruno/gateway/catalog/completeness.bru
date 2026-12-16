@@ -1,0 +1,19 @@
+meta {
+  name: Published data completeness
+  type: http
+  seq: 25
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/completeness
+  auth: none
+}
+
+tests {
+  test("availability is not a planting recommendation", function() {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().properties.length).to.be.greaterThan(0);
+    expect(res.getBody().planningGroups.length).to.be.greaterThan(0);
+    expect(res.getBody().definition).to.include("not");
+  });
+}

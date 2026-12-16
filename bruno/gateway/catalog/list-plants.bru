@@ -1,0 +1,28 @@
+meta {
+  name: List plants (first page)
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/plants?pageSize=5&includeTotal=true
+  auth: none
+}
+
+tests {
+  test("first keyset page with opaque continuation token", function() {
+    expect(res.getStatus()).to.equal(200);
+    const body = res.getBody();
+    expect(body.data.length).to.be.at.most(5);
+    expect(body.pagination.pageSize).to.equal(5);
+    expect(body.catalogVersion).to.be.a("string");
+    if (body.data.length > 0) {
+      bru.setVar("catalog_plant_id", body.data[0].id);
+      bru.setVar("catalog_version", body.catalogVersion);
+    }
+    if (body.pagination.hasMore) {
+      expect(body.pagination.nextPageToken).to.be.a("string").and.not.equal("");
+      bru.setVar("catalog_next_token", body.pagination.nextPageToken);
+    }
+  });
+}

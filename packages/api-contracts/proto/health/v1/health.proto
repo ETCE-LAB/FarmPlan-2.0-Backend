@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package farmplan.health.v1;
+
+service DiagnosticsService {
+  rpc Check(HealthRequest) returns (HealthReport);
+}
+
+message HealthRequest {}
+
+message HealthReport {
+  // "ok" or "error"; shutdown and an empty check set are not ready.
+  string status = 1;
+  double uptime_seconds = 2;
+  // UTC ISO 8601 timestamp.
+  string checked_at = 3;
+  map<string, CheckResult> checks = 4;
+  // Service-owned, fixed operational metadata only; never credentials or payloads.
+  map<string, string> details = 5;
+}
+
+message CheckResult {
+  // "ok", "error", or "skipped".
+  string status = 1;
+  double latency_ms = 2;
+  // Controlled, fixed safe code only; never exception text.
+  string reason = 3;
+}

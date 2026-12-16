@@ -1,0 +1,32 @@
+meta {
+  name: Admin keeps public registration enabled
+  type: http
+  seq: 6
+}
+
+patch {
+  url: {{gateway_url}}/api/v1/admin/settings
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{admin_token}}
+}
+
+body:json {
+  {
+    "publicRegistrationEnabled": true
+  }
+}
+
+tests {
+  test("admin can toggle public registration (needs admin_token from a fresh setup)", function() {
+    if (!bru.getEnvVar("admin_token")) {
+      expect(res.getStatus()).to.equal(401);
+      return;
+    }
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().publicRegistrationEnabled).to.equal(true);
+  });
+}

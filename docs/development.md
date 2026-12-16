@@ -17,7 +17,7 @@ git --no-optional-locks status --short
 
 Recorded results on November 5, 2026: Docker Compose `2.40.3+ds2-0ubuntu2`, valid Compose configuration, Python `3.14.8`, pytest `9.1.1`. The `python` command is unavailable in this environment; use `python3` here. An installed pytest version proves neither complete test dependencies nor a compatible service runtime. These are previously recorded checks, not a claim that this translation reran them.
 
-Compose contains `postgres`, `redis`, `identity-migrations`, `identity-service`, `farm-migrations`, `farm-service`, `api-gateway`, `catalog-service`, `planning-service`, `analysis-service`, and `media-service`. It does not yet contain a `background-worker`.
+Compose contains `postgres`, `redis`, `identity-migrations`, `identity-service`, `farm-migrations`, `farm-service`, `api-gateway`, `catalog-db-init`, `catalog-migrations`, `catalog-service`, `catalog-worker`, `catalog-admin` (profile `catalog-admin`), `planning-service`, `analysis-service`, and `media-service`. It does not yet contain a `background-worker`.
 
 ## Working commands checked against configuration/code – not executed
 
@@ -33,7 +33,7 @@ docker compose -f infra/compose.yaml down
 
 `up --build` may download images and packages and create containers/volumes. The two migration tasks run before their services and modify the local database. `down` stops the stack and preserves volumes. **`down -v` would delete PostgreSQL and Redis data** and is not a normal shutdown step.
 
-Default endpoints from [Compose](../infra/compose.yaml): gateway `http://localhost:8000`, interactive API documentation `http://localhost:8000/docs` in development mode, PostgreSQL `127.0.0.1:5433`, and Redis `127.0.0.1:6380`. Internal gRPC addresses use Compose service names and port `50051`. `/health` checks the gateway and all six configured microservices (Identity, Farm, Catalog, Planning, Analysis, Media). Checks run concurrently using the standard gRPC health protocol, with a one-second deadline per service. It returns HTTP `200` with `status: ok` only when all services report serving; otherwise HTTP `503` with `status: error`. The `services` map reports `ok`, `unavailable`, or `not_serving` for each service. It is public and exposes neither internal addresses nor exception details. These are process-health checks, not database readiness or proof of domain functionality; Catalog, Planning, Analysis, and Media remain placeholders. Interactive API documentation is disabled under `APP_ENV=production`.
+Default endpoints from [Compose](../infra/compose.yaml): gateway `http://localhost:8000`, interactive API documentation `http://localhost:8000/docs` in development mode, PostgreSQL `127.0.0.1:5433`, and Redis `127.0.0.1:6380`. Internal gRPC addresses use Compose service names and port `50051`. `/health` checks the gateway and all six configured microservices (Identity, Farm, Catalog, Planning, Analysis, Media) concurrently, with a one-second deadline per service. Identity, Farm and Catalog supply service-owned database/schema readiness diagnostics as well as standard gRPC liveness. Planning, Analysis and Media still expose process liveness only. It returns HTTP `200` with `status: ok` only when every service is healthy; otherwise HTTP `503` with `status: error`. The existing `services` map retains `ok`, `unavailable`, or `not_serving`. The additive `details` map contains Identity/Farm/Catalog liveness, readiness, uptime, UTC check timestamps, RPC/component latency, database/schema results and storage persistence mode. The public response is not cached and exposes neither internal addresses, exception details, user counts nor domain records. See [Gateway health diagnostics](../services/api-gateway/README.md#health-diagnostics) for the contract and troubleshooting. Readiness is not proof of successful domain workflows or Catalog worker progress. Interactive API documentation is disabled under `APP_ENV=production`.
 
 A configuration template is available in [`.env.example`](../.env.example); the variables and defaults in Compose are authoritative. To explicitly load a previously prepared local `.env`:
 
@@ -46,7 +46,7 @@ This variant requires an existing `.env`. Do not commit secrets; Compose default
 
 ### Service health configuration
 
-Gateway health checks use `IDENTITY_SERVICE_ADDRESS`, `FARM_SERVICE_ADDRESS`, `CATALOG_SERVICE_ADDRESS`, `PLANNING_SERVICE_ADDRESS`, `ANALYSIS_SERVICE_ADDRESS`, and `MEDIA_SERVICE_ADDRESS`, defaulting to their Compose service names on port `50051`. All six services are checked regardless of module flags. Rebuild the Gateway, Identity, and Farm images for the added pinned `grpcio-health-checking` dependency and health registration. The gateway Compose probe allows five seconds for the aggregated response; a failed downstream service also marks the gateway container unhealthy. PostgreSQL, Redis, migration tasks, and the unimplemented background worker are not included as microservices.
+Gateway health checks use `IDENTITY_SERVICE_ADDRESS`, `FARM_SERVICE_ADDRESS`, `CATALOG_SERVICE_ADDRESS`, `PLANNING_SERVICE_ADDRESS`, `ANALYSIS_SERVICE_ADDRESS`, and `MEDIA_SERVICE_ADDRESS`, defaulting to their Compose service names on port `50051`. All six services are checked regardless of module flags. Rebuild Gateway, Identity, Farm and Catalog together for the additive `farmplan.health.v1.DiagnosticsService` contract and shared health package. An older service without diagnostics reports `diagnostics_unsupported` and cannot falsely report ready; placeholders intentionally retain their existing standard health protocol. The gateway Compose probe allows five seconds for the aggregated response; a failed downstream service also marks the gateway container unhealthy. PostgreSQL, Redis, migration tasks, and the unimplemented background worker are not included as separate microservices; PostgreSQL is probed through each owning service. Each database/schema check has a 300 ms whole-check budget, including pool acquisition, and reads no domain records. Farm JSON development mode reports `storageBackend: json`, `persistent: false` and a skipped schema check, not a fictional healthy database. Schema failures require checking service migrations; database failures/timeouts require checking connectivity, pool pressure and database load. Do not delete database volumes to resolve missing migrations.
 
 ### Docker migration discovery
 
@@ -61,6 +61,28 @@ docker compose -f infra/compose.yaml up --build -d
 ```
 
 There is no migration ledger: current migrations are repeatable, and future SQL files must remain repeatable and transaction-compatible until a version-tracking runner is introduced. SQL-double tests and Compose configuration validation do not establish live database upgrade or rollback behavior.
+
+### Catalog Service
+
+The Catalog Service has its own database (`farmplan_catalog`) created by `catalog-db-init`, migrations in `catalog-migrations`, a gRPC server, a job worker, and an on-demand admin CLI. Plant datasets are never part of the repository or images: put them under `data/catalog/` (or set `CATALOG_DATASET_DIR`), which is mounted read-only. Register and import them as described in [Catalog operations](catalog/operations.md#importing-a-dataset). The Gateway and Catalog must share `INTERNAL_AUTH_SECRET`. Published catalog data can be read without an account; see [Catalog API](catalog/api.md#authentication-and-authorization).
+
+The Catalog review follow-up adds repeatable migration `003_import_safety.sql`, schema marker `3`, staged imports and enforced redistribution permissions. Apply migrations before updated server/worker images; stop old workers and reconcile unsafe historical in-place imports without deleting volumes. The Gateway's anonymous rate limits are local to each process; the image disables proxy-header rewriting. Read [Catalog operations](catalog/operations.md) and [review follow-up](catalog/review-follow-up.md) before rollout. Current live database tests run against disposable databases, not production data.
+
+### First start, registration, and roles
+
+On a fresh installation the GUI calls `GET /api/v1/setup`. While `setupRequired` is `true`, normal registration is blocked (`409 setup_required`), and `POST /api/v1/setup` creates the first administrator exactly once and logs them in. The request body is `{"email", "password", "displayName", "publicRegistrationEnabled", "setupToken"}`, and a second call returns `409 setup_completed`. Afterwards, users register themselves through `POST /api/v1/auth/register` while public registration is enabled; otherwise they get `403 registration_disabled`. Administrators manage the instance through:
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/v1/admin/users?pageSize&pageToken&q&role` | List users (keyset by email) |
+| `PUT /api/v1/admin/users/{userId}/role` `{"role": "user" \| "moderator" \| "admin"}` | Change a role; applies immediately because Identity reads roles live |
+| `GET` / `PATCH /api/v1/admin/settings` `{"publicRegistrationEnabled": bool}` | Toggle public registration |
+
+The last administrator can be neither demoted nor deleted (`409 last_admin`). Identity enforces all of these rules; the Gateway only forwards the bearer token and the machine-readable reason codes.
+
+`SETUP_TOKEN` protects setup against whoever reaches a fresh instance first. If it is set, `POST /api/v1/setup` requires it, and `GET /api/v1/setup` reports `setupTokenRequired`. In production (`APP_ENV=production`), setup is refused (`409 setup_token_not_configured`) until `SETUP_TOKEN` is configured. Migration `004_instance_settings.sql` marks existing installations that already have an administrator as set up.
+
+The Catalog test suites need a disposable PostgreSQL database via `CATALOG_TEST_DATABASE_URL`; see [Catalog testing](catalog/testing.md).
 
 ### Authenticated overview
 
@@ -109,14 +131,14 @@ Farm/Field now have dedicated tests under `services/farm-service/tests`, includi
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on every push and on pull requests targeting `develop` or `main`. It contains two jobs:
 
-- **Python tests:** installs Python 3.12 (matching the `python:3.12-slim` service images), installs the Identity and Gateway development requirements, and runs `python -m pytest -q`.
+- **Python tests:** installs Python 3.12 (matching the service images) and the Identity/Gateway/Catalog development requirements, starts disposable PostGIS 16, sets `CATALOG_TEST_DATABASE_URL`, and runs `python -m pytest -q`.
 - **Compose configuration:** runs `docker compose -f infra/compose.yaml config --quiet`.
 
-CI therefore covers the same unit/double-based suite described above; it does not start PostgreSQL, the Compose stack, or gateway-to-service acceptance tests. Formatting, linting, type checks, Conventional Commit/AI-trailer validation, and branch protection are not yet part of CI.
+The updated workflow includes Catalog PostgreSQL and Gateway→Catalog loopback acceptance tests, but has not been executed on GitHub in this review follow-up. It does not start the full Compose stack. Formatting, linting, type checks, Conventional Commit/AI-trailer validation, and branch protection are not yet part of CI.
 
 ## Workflows not yet available
 
-There is currently no verified startup command for an outbox worker, no outbox migration, and no domain end-to-end invocation for Planning, Analysis, or Media. Add such commands only after implementation and verification; see the [roadmap](roadmap.md).
+Catalog has a job worker and transactionally written outbox rows, but no outbox dispatcher. Farm outbox processing and domain end-to-end invocation for Planning, Analysis and Media remain unavailable. Add commands only after implementation and verification; see the [roadmap](roadmap.md).
 
 ## Documentation and parity validation
 

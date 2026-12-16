@@ -68,6 +68,41 @@ Apply `migrations/002_create_fields.sql` after 001 before starting the updated P
 
 Ownership is checked by Farm for all Field operations, including imports and ID-only access; foreign/missing resources return 404. The internal RPC trusts the gateway's Identity-verified `owner_id`, not HTTP input. Internal authenticated transport and membership beyond sole ownership remain production-hardening gaps; never expose internal gRPC publicly. No tokens, personal fixtures, or real farm exports are needed for these tests.
 
+## Health and diagnostics
+
+The shared `DiagnosticHealth` registers standard `grpc.health.v1.Health` and
+`farmplan.health.v1.DiagnosticsService` once. Standard service `""` is process
+liveness. Readiness under the descriptor-derived name
+`farmplan.farm.v1.FarmService` runs a fresh dependency report rather than relying on
+startup state. Diagnostics include uptime and a UTC check timestamp, never Farm,
+Field, or owner records or counts.
+
+In PostgreSQL mode, independent `database` (`SELECT 1`) and `schema` checks distinguish
+connectivity failure from missing migrations. The schema probe selects all required
+columns from `farms` and `fields` using `LIMIT 0`; it never scans user data. Apply
+both migrations before expecting readiness. Fixed string details are
+`storageBackend=postgres` and `persistent=true`.
+
+JSON mode is explicitly **ephemeral**, with `storageBackend=json` and
+`persistent=false`. Its `storage` check verifies the loaded in-memory Farm/Field
+containers under the adapter lock without enumerating records; `schema` is `skipped`.
+There is no PostgreSQL check or claim of durable storage in this mode. A held adapter
+lock can time out readiness while process liveness remains healthy.
+
+Each check has an independent 0.3-second total deadline, including acquisition;
+PostgreSQL acquisition and SQL commands also have explicit timeouts. Errors expose
+only `check_failed` or `timeout`, never raw database exceptions. Cancellation releases
+locks/connections. Shutdown permanently marks both liveness and readiness
+`NOT_SERVING` before RPC draining and pool cleanup; later reports cannot revive them.
+These probes do not verify indexes, constraints, write privileges, geometry behavior,
+or full domain functionality.
+
+Run `python -m pytest -q services/farm-service/tests/test_farm_health.py`. The real
+migration test accepts `FARM_TEST_DATABASE_URL`, `IDENTITY_TEST_DATABASE_URL`, or
+`CATALOG_TEST_DATABASE_URL`, in that order, with database-creation privileges on a
+disposable test server. It creates and removes only its uniquely named database and
+checks partial migrations and a missing current column.
+
 ## Validation and remaining gaps
 
 Gateway tests cover schemas, CRUD, permissions/guests, containment, exclusions/holes, rollback, pagination, summaries, and cascades against JSON state. Service tests use generated contracts over real loopback gRPC, including malformed geometry and whole-batch/PATCH rollback. Tests generate Python contracts using `grpc_tools.protoc`; generated files remain ignored.

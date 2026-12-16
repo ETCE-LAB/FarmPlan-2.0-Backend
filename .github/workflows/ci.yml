@@ -17,6 +17,20 @@ jobs:
     name: Python tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      # Disposable database for Catalog integration tests (dropped/recreated per run).
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      CATALOG_TEST_DATABASE_URL: postgresql://postgres:ci-only@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,7 +48,8 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install \
             -r services/identity-service/requirements-dev.txt \
-            -r services/api-gateway/requirements-dev.txt
+            -r services/api-gateway/requirements-dev.txt \
+            -r services/catalog-service/requirements-dev.txt
 
       - name: pytest
         run: python -m pytest -q

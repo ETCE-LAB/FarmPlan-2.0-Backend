@@ -1,0 +1,20 @@
+meta {
+  name: Withdraw contribution
+  type: http
+  seq: 22
+}
+
+delete {
+  url: {{gateway_url}}/api/v1/catalog/contributions/{{catalog_contribution_id}}
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{user_token}}
+}
+
+tests {
+  test("owner withdraws a pending contribution", function() {
+    expect(res.getStatus()).to.equal(204);
+  });
+}
