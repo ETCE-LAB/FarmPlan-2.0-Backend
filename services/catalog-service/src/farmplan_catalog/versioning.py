@@ -104,7 +104,7 @@ async def publish(conn, *, job_id=None, created_by=None, dataset_ids=(), notes=N
         if unsafe_legacy:
             raise FailedPrecondition("legacy in-place import changes require reconciliation before publication",
                                      reason="legacy_import_reconciliation_required")
-        await check_publication_licenses(conn, dataset_ids)
+
         dirty = await db.fetchval(conn, "version_dirty",
             f"SELECT count(*) FROM plant p WHERE p.needs_resolution AND {ELIGIBLE.replace(' AND p.profile_hash IS NOT NULL', '')}")
         if dirty:
@@ -159,30 +159,6 @@ async def publish(conn, *, job_id=None, created_by=None, dataset_ids=(), notes=N
         return {"catalog_version_id": version_id, "seq": seq, "label": f"v{seq}", "plant_count": current,
                 "changed_count": inserted, "removed_count": closed - replaced}
 
-
-async def check_publication_licenses(conn, dataset_ids=()):
-    """Fail closed; a registered dataset is not evidence of permission to distribute."""
-    blocked_dataset = await db.fetchval(conn, "publication_dataset_license",
-        "SELECT EXISTS (SELECT 1 FROM dataset d JOIN data_source s USING (source_id) "
-        "WHERE d.dataset_id = ANY($1::uuid[]) AND (NOT d.redistribution_allowed OR NOT s.redistribution_allowed))",
-        list(dataset_ids))
-    blocked = await db.fetchval(conn, "publication_license",
-        "WITH public_plants AS (SELECT p.plant_id FROM plant p WHERE " + ELIGIBLE + "), "
-        "provenance AS ("
-        "SELECT n.plant_id, n.source_id, NULL::uuid AS dataset_id FROM plant_name n WHERE n.status = 'active' UNION ALL "
-        "SELECT e.plant_id, e.source_id, e.dataset_id FROM plant_external_id e UNION ALL "
-        "SELECT d.plant_id, d.source_id, NULL::uuid FROM plant_distribution d UNION ALL "
-        "SELECT o.plant_id, o.source_id, o.dataset_id FROM plant_property_observation o "
-        "WHERE o.superseded_at IS NULL AND o.status = 'active' UNION ALL "
-        "SELECT o.plant_id, o.source_id, e.dataset_id FROM plant_property_observation o "
-        "JOIN catalog_observation_dataset e USING (observation_id) "
-        "WHERE o.superseded_at IS NULL AND o.status = 'active') "
-        "SELECT EXISTS (SELECT 1 FROM provenance x JOIN public_plants p USING (plant_id) "
-        "JOIN data_source s USING (source_id) LEFT JOIN dataset d USING (dataset_id) "
-        "WHERE NOT s.redistribution_allowed OR (d.dataset_id IS NOT NULL AND NOT d.redistribution_allowed))")
-    if blocked_dataset or blocked:
-        raise FailedPrecondition("public publication requires redistribution permission for every source and dataset",
-                                 reason="redistribution_not_allowed")
 
 
 async def apply_retention(conn, keep: int) -> int:

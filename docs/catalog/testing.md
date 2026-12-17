@@ -12,6 +12,7 @@
 | REST | `services/api-gateway/tests/test_catalog.py` | Caller-context signing, request/response mapping, typed property inputs, error envelope, module switch, roles, OpenAPI; plus a live end-to-end test against the real Catalog gRPC server and PostgreSQL |
 | Security (PostgreSQL) | `tests/test_security_regressions.py`, `tests/test_identity_corrections.py` | History privacy, owner overlays, pinned snapshot isolation, complete review revisions, withdrawal/resubmission, corrected identities, conflicting reimports |
 | Import safety (PostgreSQL) | `tests/test_pipeline_safety.py` | Staging isolation, cross-batch promotion rollback, lease/cancel fencing, real lock-wait interleavings, checksum resume, CSV publication and evidence |
+| Publication progress (PostgreSQL) | `tests/test_publication_progress.py` | Second-connection phase/counters/heartbeat visibility during paused Silver and Gold work; invisible domain/outbox changes; atomic success, rollback, cancellation and lease expiry; stale observations/finish after same-worker attempt-number reuse |
 | Read models (PostgreSQL) | `tests/test_read_models.py` | Overview, facets, completeness, exact external IDs, diff/provenance-only changes and version/token validation through the production service |
 | CSV and readiness | `tests/test_treeline.py`, `tests/test_readiness.py` | Fixture parsing/units/raw preservation, malformed data, required schema marker and DB outage |
 | Gateway quotas | `services/api-gateway/tests/test_catalog_rate_limit.py` | Peer/global buckets, bounded state, expiry, thread safety, spoofed headers, HTTP 429/Retry-After and auth/module ordering |
@@ -28,6 +29,52 @@ export CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55432/post
 ```
 
 Without `CATALOG_TEST_DATABASE_URL`, the database suites and the live Gateway test are skipped. CI sets the variable using a PostGIS service container.
+
+## License-check removal validation (2026-12-17)
+
+At the operator's explicit request, Catalog no longer checks source/dataset licensing during import, reprocessing, full reindex or publication. Stored licensing metadata and historical exclusion reports remain unchanged. This supersedes the license-denial/exclusion behavior in the historical validation sections below; it does not grant legal rights.
+
+Executed on the existing disposable PostGIS server `fp-license-failure-test-pg`, never operational databases:
+
+```sh
+CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q services/catalog-service/tests/test_pipeline_safety.py services/catalog-service/tests/test_grpc.py services/api-gateway/tests/test_catalog.py --tb=short
+CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q services/catalog-service/tests/test_pipeline_safety.py --tb=short
+CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q --tb=short
+```
+
+The initial targeted run had 144 passes and two obsolete test expectations (CSV exclusion and empty-version publication); those expectations were corrected. The focused safety suite then passed **58 tests**. The first full run had 828 passes and one failure in the existing `test_progress_visible_but_catalog_atomic[commit-promote]`: throughput differed between two independently observed status snapshots. No progress code/test was changed. A complete rerun passed **829 tests, no skips**, with three existing warnings plus the existing pytest-asyncio configuration warning. The intermittent progress failure remains a known validation caveat, not a suppressed test.
+
+Regressions cover unblocked JSON/CSV imports for false source/dataset flags, unchanged metadata, normal reprocessing, full reindex after permission changes, additional dataset evidence, zero exclusion counts, terminal rollback/resume, and empty inputs. Existing auth, moderation, identity, quality, transaction, lease and dry-run checks remain covered. No services were rebuilt/restarted, operational jobs changed or data licensing verified; real-stack acceptance and full legacy parity remain open.
+
+## Incoming license-exclusion validation (2026-12-17)
+
+Historically, incoming source/dataset license denial excluded the entire staged dataset instead of failing its job. At that time, shared/historical provenance and final publication guards still failed closed. Both the exclusion and the automatic publication checks have since been removed as described above.
+
+Executed against the existing disposable PostGIS container `fp-license-failure-test-pg` on loopback `55439`, never the operational Compose database:
+
+```sh
+.venv/bin/python scripts/generate_protos.py catalog/v1/catalog.proto
+CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q services/catalog-service/tests/test_pipeline_safety.py services/catalog-service/tests/test_grpc.py services/api-gateway/tests/test_catalog.py --tb=short
+CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q --tb=short
+```
+
+The targeted run passed **143 tests**. After adding terminal-failure rollback/resume coverage, the full repository run passed **827 tests, no skips**, with three existing warnings plus the existing pytest-asyncio configuration warning. Coverage includes denied source and denied dataset, JSON/CSV imports, reprocessing, zero prepared inputs, unchanged previous catalog/version, no observation/evidence leakage into subsequent imports or reindexes, exclusion issue/report atomicity, and numeric gRPC/REST reporting. Existing post-promotion licensing, historical evidence, identity, authorization, cancellation, lease and outbox guards remain covered.
+
+An earlier report-only run without a test database passed 641 tests and skipped 181; it is superseded by the full database-backed run above. Static review found no new actionable defect. No operational job was resumed and no services were rebuilt/restarted. Frontend rendering, GitHub CI, rebuilt-stack acceptance, real-source licensing evidence, large-export performance and full legacy parity remain unverified. Whole-dataset exclusion does not guarantee any new visible plants.
+
+## Partial-import reporting validation (2026-12-17)
+
+Using the existing disposable PostGIS container `fp-license-failure-test-pg` on loopback `55439`, not the operational Compose database:
+
+```sh
+.venv/bin/python scripts/generate_protos.py
+CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q services/catalog-service/tests/test_pipeline_safety.py services/catalog-service/tests/test_grpc.py services/api-gateway/tests/test_catalog.py --tb=short
+CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q --tb=short
+```
+
+Targeted: **131 passed**. Full repository: **750 passed, no skips**, three existing warnings plus the existing pytest-asyncio configuration warning. New coverage checks real partial-success publication, dry-run isolation, license-denial rollback, persisted phase counts, warning categories, gRPC admin/guest/anonymous/unauthenticated boundaries, sanitized issue pages, tampered tokens, unknown jobs, and REST numeric conversion/caller forwarding. Existing fatal identity, database, threshold, cancellation, lease, outbox and promotion regressions remain in the full suite. An initial test expected the wrong license error code; corrected to the existing `redistribution_not_allowed`, without altering the guard.
+
+No real export import/publication, operational job mutation, service restart or deployment was performed. The supplied 50,000-input export findings are not new acceptance evidence. Frontend rendering, Bruno CLI, GitHub CI, rebuilt-stack acceptance, licensing verification, large-export performance and full legacy parity remain unverified.
 
 ## Review follow-up validation (2026-12-12)
 

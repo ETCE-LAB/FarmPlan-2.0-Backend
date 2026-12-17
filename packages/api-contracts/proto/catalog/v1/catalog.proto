@@ -50,6 +50,7 @@ service CatalogService {
   rpc ListDatasets(ListDatasetsRequest) returns (ListDatasetsResponse);
   rpc StartDatasetImport(StartDatasetImportRequest) returns (Job);
   rpc GetImportStatus(GetJobRequest) returns (Job);
+  rpc ListJobFailures(ListJobFailuresRequest) returns (ListJobFailuresResponse);
   rpc ListDatasetImports(ListJobsRequest) returns (ListJobsResponse);
   rpc CancelDatasetImport(CancelJobRequest) returns (Job);
   rpc StartReindex(StartReindexRequest) returns (Job);
@@ -672,6 +673,44 @@ message JobProgress {
   int64 records_failed = 4;
   int64 records_total = 5;  // 0 when unknown
   double records_per_second = 6;
+  int64 records_staged = 7;
+  int64 values_rejected = 8;
+}
+
+// Additive diagnostics; status remains succeeded even with recoverable warnings.
+message ImportReport {
+  bool has_warnings = 1;
+  string summary = 2;
+  bool dry_run = 3;
+  int64 records_prepared = 4; // normalized inputs, not unique plants
+  int64 records_committed = 5; // written + unchanged inputs, only after atomic success
+  bool published = 6; // a version is associated with this job
+  int64 record_errors = 7;
+  int64 values_rejected = 8;
+  int64 reference_reviews = 9; // affected records, not reference pairs
+  map<string, JobProgress> phases = 10; // completed preparation phases; never summed as plants
+  bool reference_review_completed = 11; // false for dry runs, license exclusions and rolled-back publication
+  int64 records_excluded = 12; // staged inputs excluded by redistribution permissions
+  int64 datasets_excluded = 13; // includes excluded datasets with no staged inputs
+}
+
+message JobFailure {
+  int64 id = 1;
+  string stage = 2;
+  string external_id = 3;
+  string reason = 4;
+  string message = 5; // sanitized; never the original payload
+  string category = 6; // record_error | value_rejection | reference_review | license_exclusion
+}
+message ListJobFailuresRequest {
+  string job_id = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+}
+message ListJobFailuresResponse {
+  repeated JobFailure failures = 1;
+  string next_page_token = 2;
+  bool has_more = 3;
 }
 
 message Job {
@@ -691,6 +730,7 @@ message Job {
   string catalog_version = 14;  // published version label, if any
   map<string, string> options = 15;
   int32 attempt = 16;
+  ImportReport report = 17;
 }
 
 message StartDatasetImportRequest {

@@ -136,7 +136,7 @@ class JobContext:
             payload = progress.as_dict()
             payload["totals"] = self.totals
         async with conn.transaction():
-            await jobs.fence(conn, self.job_id, self.worker_id, self.job["attempt"])
+            await jobs.fence(conn, self.job_id, self.worker_id, self.job["attempt"], self.job["claim_token"])
             await jobs.save(conn, self.job_id, self.worker_id, self.settings.job_lease_seconds, stage=stage,
                             checkpoint=self.checkpoint, progress=payload)
 
@@ -310,7 +310,8 @@ class ImportPipeline:
             payloads.append(text)
         async with self.ctx.pool.acquire() as conn:
             async with self.ctx.transaction(conn, progress, state):
-                await jobs.fence(conn, self.ctx.job_id, self.ctx.worker_id, self.ctx.job["attempt"])
+                await jobs.fence(conn, self.ctx.job_id, self.ctx.worker_id, self.ctx.job["attempt"],
+                                 self.ctx.job["claim_token"])
                 inserted = duplicates = 0
                 if batch:
                     rows = await db.fetch(conn, "raw_insert",
@@ -428,7 +429,8 @@ class ImportPipeline:
             issues.extend((plant.record_ref, issue) for issue in plant.issues)
         async with self.ctx.pool.acquire() as conn:
             async with self.ctx.transaction(conn, progress, state):
-                await jobs.fence(conn, self.ctx.job_id, self.ctx.worker_id, self.ctx.job["attempt"])
+                await jobs.fence(conn, self.ctx.job_id, self.ctx.worker_id, self.ctx.job["attempt"],
+                                 self.ctx.job["claim_token"])
                 await db.executemany(conn, "stage_normalized",
                     "INSERT INTO catalog_import_stage (job_id, record_ref, payload) VALUES ($1, $2, $3) "
                     "ON CONFLICT (job_id, record_ref) DO UPDATE SET payload = EXCLUDED.payload",
@@ -465,8 +467,133 @@ def staged_plant(payload):
     return NormalizedPlant(**payload)
 
 
+async def quarantine_upstream_references(conn, ctx, source_id):
+    """Retain ambiguous Trefle evidence without allowing it to reconcile identities.
+
+    Run under the publication lock/transaction. SQL groups the whole stage, not
+    just a writer batch; Python memory remains bounded by the import batch size.
+    """
+    adapter = await db.fetchval(conn, "quarantine_adapter",
+        "SELECT adapter FROM dataset WHERE dataset_id = $1", ctx.job["dataset_id"])
+    if adapter != "trefle":
+        return
+    await db.execute(conn, "quarantine_pairs", """
+        CREATE TEMP TABLE catalog_quarantine_pairs ON COMMIT DROP AS
+        WITH refs AS (
+            SELECT c.payload->>'canonical_key' AS canonical_key, r->>'id_type' AS id_type,
+                r->>'external_id' AS external_id
+            FROM catalog_import_stage c
+            CROSS JOIN LATERAL jsonb_array_elements(c.payload->'references') r
+            WHERE c.job_id = $1
+        )
+        SELECT id_type, external_id FROM refs
+        WHERE id_type = ANY($2::text[])
+        GROUP BY id_type, external_id HAVING count(DISTINCT canonical_key) > 1
+        UNION
+        SELECT substring(e.id_type FROM 13), e.external_id FROM plant_external_id e
+        WHERE e.source_id = $3 AND e.id_type = ANY($4::text[])
+        """, ctx.job_id, ["gbif", "ipni", "powo", "wfo"], source_id,
+        ["quarantined:" + kind for kind in ("gbif", "ipni", "powo", "wfo")])
+    existing = await db.fetchval(conn, "quarantine_existing_identity", """
+        SELECT EXISTS (SELECT 1 FROM plant_external_id e JOIN catalog_quarantine_pairs q
+            USING (id_type, external_id) WHERE e.source_id = $1)
+        """, source_id)
+    if existing:
+        raise FailedPrecondition("ambiguous upstream reference already exists in Silver; reconcile before importing",
+                                 reason="identity_collision")
+    await db.execute(conn, "quarantine_stage", """
+        UPDATE catalog_import_stage c SET payload = jsonb_set(c.payload, '{references}', x.refs)
+        FROM (
+            SELECT s.record_ref, jsonb_agg(CASE WHEN q.id_type IS NOT NULL
+                THEN jsonb_set(r.value, '{id_type}', to_jsonb('quarantined:' || q.id_type))
+                ELSE r.value END ORDER BY r.ordinality) AS refs
+            FROM catalog_import_stage s
+            CROSS JOIN LATERAL jsonb_array_elements(s.payload->'references') WITH ORDINALITY r
+            LEFT JOIN catalog_quarantine_pairs q ON q.id_type = r.value->>'id_type'
+                AND q.external_id = r.value->>'external_id'
+            WHERE s.job_id = $1 GROUP BY s.record_ref
+            HAVING bool_or(q.id_type IS NOT NULL)
+        ) x WHERE c.job_id = $1 AND c.record_ref = x.record_ref
+        """, ctx.job_id)
+    # One review marker per record; full reference metadata stays in stage/Silver
+    # and original input stays in Bronze. NOT EXISTS makes retries idempotent.
+    await db.execute(conn, "quarantine_review", """
+        INSERT INTO catalog_job_failure (job_id, stage, external_id, reason_code, message)
+        SELECT c.job_id, 'reference_review', c.record_ref, 'ambiguous_upstream_reference',
+            'Upstream references retained as quarantined:<type>; human review required; not identity keys'
+        FROM catalog_import_stage c WHERE c.job_id = $1
+        AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.payload->'references') r
+            WHERE r->>'id_type' LIKE 'quarantined:%')
+        AND NOT EXISTS (SELECT 1 FROM catalog_job_failure f WHERE f.job_id = c.job_id
+            AND f.stage = 'reference_review' AND f.external_id = c.record_ref
+            AND f.reason_code = 'ambiguous_upstream_reference')
+        """, ctx.job_id)
+
+
+class PublicationProgress:
+    """Independent observations; deliberately cannot renew or replace a job claim."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.progress = Progress("publish:waiting")
+        self.lock = asyncio.Lock()
+
+    async def report(self):
+        async with self.lock:
+            payload = self.progress.as_dict()
+            payload["totals"] = self.ctx.totals
+            await db.execute(self.conn, "publication_progress", """
+                INSERT INTO catalog_job_progress (job_id, claim_token, stage, progress, heartbeat_at)
+                SELECT job_id, claim_token, $3, $4, clock_timestamp() FROM catalog_job
+                WHERE job_id = $1 AND claim_token = $2 AND status = 'running'
+                ON CONFLICT (job_id, claim_token) DO UPDATE SET stage = EXCLUDED.stage,
+                    progress = EXCLUDED.progress, heartbeat_at = EXCLUDED.heartbeat_at
+                """, self.ctx.job_id, self.ctx.job["claim_token"], self.progress.stage, payload, timeout=5)
+
+    async def heartbeat(self):
+        while True:
+            await asyncio.sleep(min(5, self.ctx.settings.job_lease_seconds / 3))
+            await self.report()
+
+    def check(self):
+        if self.task.done():
+            self.task.result()
+
+    async def phase(self, stage, total=0):
+        self.check()
+        self.progress = Progress(stage, total)
+        await self.report()
+
+    async def batch(self, count):
+        self.check()
+        self.progress.read += count
+        await self.report()
+
+    async def __aenter__(self):
+        # A dedicated, bounded connection avoids starving a size-one worker pool.
+        self.conn = await asyncio.wait_for(db.connect(self.ctx.settings, role="progress"), 5)
+        try:
+            await self.report()
+        except BaseException:
+            await self.conn.close()
+            raise
+        self.task = asyncio.create_task(self.heartbeat())
+        return self
+
+    async def __aexit__(self, *exc):
+        self.task.cancel()
+        await asyncio.gather(self.task, return_exceptions=True)
+        await self.conn.close()
+
+
 async def publish_version(ctx: JobContext, dataset_ids, notes, *, source_id=None):
-    """No file I/O here. Promote and publish under one fenced, serialized transaction."""
+    """Observe work separately; catalog changes and terminal success remain atomic."""
+    async with PublicationProgress(ctx) as progress:
+        return await _publish_version(ctx, dataset_ids, notes, source_id=source_id, progress=progress)
+
+
+
+async def _publish_version(ctx, dataset_ids, notes, *, source_id, progress):
     async with ctx.pool.acquire() as conn:
         async with conn.transaction():
             await lock_catalog(conn)
@@ -474,10 +601,13 @@ async def publish_version(ctx: JobContext, dataset_ids, notes, *, source_id=None
             if current["status"] == "succeeded":
                 return current["catalog_version_id"]
             await ctx.save(conn, "publish")
+
+            await progress.phase("publish:prepare")
             if ctx.job["kind"] == "reindex":
                 await db.execute(conn, "reindex_flag", "UPDATE plant SET needs_resolution = true "
                                  "WHERE lifecycle_status = 'active' AND NOT needs_resolution")
             if source_id is not None:
+                await quarantine_upstream_references(conn, ctx, source_id)
                 ambiguous = await db.fetchval(conn, "stage_identity_conflicts",
                     "SELECT EXISTS (SELECT 1 FROM catalog_import_stage c "
                     "CROSS JOIN LATERAL jsonb_array_elements(c.payload->'references') r "
@@ -489,6 +619,9 @@ async def publish_version(ctx: JobContext, dataset_ids, notes, *, source_id=None
                     raise FailedPrecondition("staged records disagree on a stable external identity", reason="identity_collision")
                 last = ""
                 counts = {"written": 0, "unchanged": 0}
+                total = await db.fetchval(conn, "stage_total", "SELECT count(*) FROM catalog_import_stage WHERE job_id = $1",
+                                          ctx.job_id)
+                await progress.phase("publish:promote", total)
                 while True:
                     rows = await db.fetch(conn, "stage_batch",
                         "SELECT record_ref, payload FROM catalog_import_stage WHERE job_id = $1 AND record_ref > $2 "
@@ -501,7 +634,10 @@ async def publish_version(ctx: JobContext, dataset_ids, notes, *, source_id=None
                         counts[key] += stats[key]
                     last = rows[-1]["record_ref"]
                     await ctx.save(conn, "publish")
-                ctx.totals["normalize"].update(records_written=counts["written"], records_unchanged=counts["unchanged"])
+                    await progress.batch(len(rows))
+
+            total = await db.fetchval(conn, "resolve_total", "SELECT count(*) FROM plant WHERE needs_resolution")
+            await progress.phase("publish:resolve", total)
             # Resolve inside the publication lock, including concurrent service changes
             # committed before we acquired it. No dirty window between resolve/publish.
             while True:
@@ -512,6 +648,8 @@ async def publish_version(ctx: JobContext, dataset_ids, notes, *, source_id=None
                     break
                 await resolver.resolve_plants(conn, [r["plant_id"] for r in rows])
                 await ctx.save(conn, "publish")
+                await progress.batch(len(rows))
+            await progress.phase("publish:version")
             result = None
             try:
                 result = await versioning.publish(conn, job_id=ctx.job_id, created_by=ctx.job["requested_by"],
@@ -526,10 +664,14 @@ async def publish_version(ctx: JobContext, dataset_ids, notes, *, source_id=None
             await ctx.save(conn, "publish")
             # The API reads top-level counters, not the per-stage totals. Only expose
             # committed Silver writes; staged inputs alone must continue to report zero.
-            final_progress = dict(ctx.totals["normalize"]) if source_id is not None else {}
-            final_progress.update(totals=ctx.totals, stage="done")
+            committed_totals = copy.deepcopy(ctx.totals)
+            if source_id is not None:
+                committed_totals["normalize"].update(records_written=counts["written"], records_unchanged=counts["unchanged"])
+            final_progress = dict(committed_totals["normalize"]) if source_id is not None else {}
+            final_progress.update(totals=committed_totals, stage="done")
+            progress.check()
             finished = await jobs.finish(conn, ctx.job_id, ctx.worker_id, "succeeded", catalog_version_id=version_id,
-                progress=final_progress, stage="done", attempt=ctx.job["attempt"])
+                progress=final_progress, stage="done", attempt=ctx.job["attempt"], claim_token=ctx.job["claim_token"])
             if not finished:
                 raise jobs.LeaseLost()
             return version_id
@@ -619,7 +761,7 @@ async def run_job(pool, settings, job, worker_id: str, stop_event: asyncio.Event
         return "lease_lost"
     except ShutdownRequested:
         async with pool.acquire() as conn:
-            await jobs.release(conn, ctx.job_id, worker_id)
+            await jobs.release(conn, ctx.job_id, worker_id, claim_token=job["claim_token"])
         log(logger, logging.INFO, "job_released", job_id=str(ctx.job_id), reason="shutdown")
         JOBS_ACTIVE.dec()
         return "released"
@@ -636,10 +778,12 @@ async def run_job(pool, settings, job, worker_id: str, stop_event: asyncio.Event
             status, error_code = "succeeded", None
         else:
             finished = await jobs.finish(conn, ctx.job_id, worker_id, status, error_code=error_code, error_message=message,
-                catalog_version_id=version_id, attempt=job["attempt"],
-                progress={"totals": (persisted["progress"] or {}).get("totals", ctx.totals),
+                catalog_version_id=version_id, attempt=job["attempt"], claim_token=job["claim_token"],
+                                allow_expired_failure=status in ("failed", "cancelled"),
+                progress={**(persisted["progress"] or {}),
+                          "totals": (persisted["progress"] or {}).get("totals", ctx.totals),
                           "stage": "done" if status == "succeeded" else status},
-                stage="done" if status == "succeeded" else None)
+                stage="done" if status == "succeeded" else persisted["stage"])
             if not finished:
                 status = "lease_lost"
     JOB_DURATION.labels(job["kind"], status).observe(timer.elapsed)

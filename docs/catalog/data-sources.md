@@ -4,7 +4,9 @@
 
 Every observation references a `data_source`. Its `priority` decides which value becomes canonical when several sources disagree (see [conflict resolution](pipeline.md#conflict-resolution)). Migration `002_reference_data.sql` inserts the built-in sources but never overwrites existing rows, so operators can adjust priorities in the database.
 
-| Code | Kind | Priority | Redistribution | Purpose |
+The redistribution column below describes stored metadata, not a technical publication gate or verified legal permission.
+
+| Code | Kind | Priority | Redistribution metadata | Purpose |
 | --- | --- | --- | --- | --- |
 | `official` | official | 100 | allowed | Curated FarmPlan data maintained by administrators |
 | `community` | community | 60 | allowed | Contributions approved by a moderator |
@@ -15,11 +17,11 @@ Every observation references a `data_source`. Its `priority` decides which value
 
 The Trefle export aggregates upstream sources (POWO, WFO, IPNI, GBIF, TRY, USDA and others) with differing terms, and many images are "All rights reserved". The licence of this specific export **has not been verified**. Therefore:
 
-- `redistribution_allowed` is `false` for the `trefle` source, and datasets register with `redistributionAllowed=false` by default. These flags are enforced before every new public publication, including recorded observation-dataset evidence. Imports can run as `skipPublish` dry runs without contaminating Silver.
+- `redistribution_allowed` is `false` for the `trefle` source, and datasets register with `redistributionAllowed=false` by default. These flags remain unchanged as metadata, but are no longer checked during import, reprocessing, full reindex or publication. Imports can still run as `skipPublish` dry runs without contaminating Silver.
 - Attribution text is stored on the source and returned with every property value (`GetPlantSources`, `/plants/{id}/sources`).
 - Images are not imported.
 
-Before public publication, an authorized operator must confirm the terms, retain evidence, update the `data_source` row (`license`, `license_url`, `redistribution_allowed`), and register/authorize datasets with the correct licence metadata. Otherwise publication fails with `redistribution_not_allowed`; no automatic flag change or guessed licence is provided. Existing historical publications are not automatically removed by this new guard. Tests grant permission only to generated synthetic fixtures, never to the real export.
+Before public distribution, an authorized operator remains responsible for confirming applicable terms, retaining evidence and maintaining accurate source/dataset licence and attribution metadata. Catalog no longer blocks publication or excludes inputs based on licence metadata; removing the check does not grant redistribution rights. No flag changes, guessed licences or historical data repairs happen automatically. Previously excluded successful jobs keep their original reports; start a new import job after rolling out the updated service and worker. Tests use generated synthetic fixtures and do not establish licensing rights for real exports.
 
 ## Adding a source
 

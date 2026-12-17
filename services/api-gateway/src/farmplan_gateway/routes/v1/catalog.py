@@ -22,6 +22,7 @@ TAG = "catalog"
 PREFIX = "/api/v1/catalog"
 INT64_FIELDS = {"totalCount", "sequence", "plantCount", "changedCount", "removedCount", "observationCount", "sizeBytes",
                 "recordsRead", "recordsWritten", "recordsUnchanged", "recordsFailed", "recordsTotal",
+                "recordsStaged", "valuesRejected", "recordsPrepared", "recordsCommitted", "recordsExcluded", "datasetsExcluded", "recordErrors", "referenceReviews",
                 "stratumCount", "hardinessZoneCount", "heightKnownCount", "caloriesKnownCount", "knownCount",
                 "unknownCount", "usableCount", "incompleteCount", "addedCount", "provenanceOnlyCount", "datasetCount"}
 VALUE_FIELDS = ("number", "text", "boolean", "texts", "integers")
@@ -432,6 +433,12 @@ def register(app, deps):
     async def get_import(job_id: str, user=Depends(caller)):
         return to_json(await call("GetImportStatus", pb.GetJobRequest(job_id=job_id), user))
 
+    async def job_failures(job_id: str, user=Depends(caller),
+                           pageSize: int = Query(0, ge=0, le=1000), pageToken: str = Query("", max_length=2048)):
+        response = await call("ListJobFailures", pb.ListJobFailuresRequest(
+            job_id=job_id, page_size=pageSize, page_token=pageToken), user)
+        return page([to_json(f) for f in response.failures], response, version=False)
+
     async def cancel_import(job_id: str, user=Depends(caller)):
         return to_json(await call("CancelDatasetImport", pb.CancelJobRequest(job_id=job_id), user))
 
@@ -569,6 +576,7 @@ def register(app, deps):
         ("/datasets", register_dataset, "POST", 201), ("/datasets", list_datasets, "GET", 200),
         ("/datasets/{dataset_id}/imports", start_import, "POST", 202),
         ("/imports", list_imports, "GET", 200), ("/imports/{job_id}", get_import, "GET", 200),
+        ("/imports/{job_id}/failures", job_failures, "GET", 200),
         ("/imports/{job_id}/cancel", cancel_import, "POST", 200),
         ("/data-sources", list_data_sources, "GET", 200), ("/uploads", upload_dataset_file, "PUT", 201),
         ("/reindex", start_reindex, "POST", 202), ("/reindex/{job_id}", get_reindex, "GET", 200),

@@ -611,6 +611,7 @@ def test_end_to_end_published_read_models(monkeypatch, live_catalog):
         assert client.get("/api/v1/catalog/" + path + "?version=v9999").status_code == 404
 
 
+
 def test_end_to_end_upload_validate_and_import(monkeypatch, live_catalog, tmp_path):
     """The GUI import flow through the real Gateway transport and Catalog gRPC server."""
     from farmplan_gateway.routes.v1 import catalog as routes
@@ -650,3 +651,57 @@ def test_end_to_end_upload_validate_and_import(monkeypatch, live_catalog, tmp_pa
     identity.role = "user"
     denied = client.put("/api/v1/catalog/uploads?adapter=trefle&role=summary", headers=HEADERS, content=b"[]")
     assert denied.status_code == 403
+
+
+@pytest.mark.parametrize("records", [0, 7])
+def test_license_exclusion_report_transport(setup, records):
+    client, identity, catalog = setup
+    identity.role = "admin"
+    catalog.responses["GetImportStatus"] = catalog_pb2.Job(id="job", status="succeeded",
+        report=catalog_pb2.ImportReport(has_warnings=True, records_excluded=records, datasets_excluded=1))
+    response = client.get("/api/v1/catalog/imports/job", headers=HEADERS)
+    assert response.status_code == 200
+    report = response.json()["report"]
+    assert report["recordsExcluded"] == records and type(report["recordsExcluded"]) is int
+    assert report["datasetsExcluded"] == 1 and type(report["datasetsExcluded"]) is int
+    assert report["hasWarnings"] and report["recordsCommitted"] == 0
+    assert not report["published"] and not report["referenceReviewCompleted"]
+    catalog.responses["ListJobFailures"] = catalog_pb2.ListJobFailuresResponse(failures=[
+        catalog_pb2.JobFailure(stage="license_exclusion", reason="redistribution_not_allowed",
+            category="license_exclusion", message="Dataset excluded: redistribution is not allowed.")])
+    response = client.get("/api/v1/catalog/imports/job/failures", headers=HEADERS)
+    assert response.status_code == 200
+    assert response.json()["data"][0]["category"] == "license_exclusion"
+    assert response.json()["data"][0]["reason"] == "redistribution_not_allowed"
+
+
+def test_import_warning_report_and_failure_transport(setup):
+    client, identity, catalog = setup
+    identity.role = "admin"
+    catalog.responses["GetImportStatus"] = catalog_pb2.Job(id="job", status="succeeded",
+        report=catalog_pb2.ImportReport(has_warnings=True, dry_run=True,
+            records_prepared=50000, record_errors=3, values_rejected=4,
+            summary="Preparation only; no shared catalog writes or publication.",
+            phases={"bronze:detail": catalog_pb2.JobProgress(records_read=50000, records_failed=3)}))
+    response = client.get("/api/v1/catalog/imports/job", headers=HEADERS)
+    assert response.status_code == 200
+    report = response.json()["report"]
+    assert report["hasWarnings"] and report["recordsPrepared"] == 50000
+    assert report["recordErrors"] == 3 and report["valuesRejected"] == 4
+    assert report["recordsCommitted"] == 0 and not report["published"]
+    assert report["recordsExcluded"] == 0 and report["datasetsExcluded"] == 0
+    assert report["phases"]["bronze:detail"]["recordsRead"] == 50000
+    catalog.responses["ListJobFailures"] = catalog_pb2.ListJobFailuresResponse(
+        failures=[catalog_pb2.JobFailure(id=123, external_id="source-id", stage="normalize",
+            reason="value_out_of_range", category="value_rejection", message="Invalid value omitted.")],
+        has_more=True, next_page_token="opaque")
+    response = client.get("/api/v1/catalog/imports/job/failures?pageSize=1&pageToken=cursor", headers=HEADERS)
+    assert response.status_code == 200
+    assert response.json()["data"][0]["externalId"] == "source-id"
+    assert response.json()["pagination"]["nextPageToken"] == "opaque"
+    method, request, md = catalog.calls[-1]
+    assert method == "ListJobFailures" and request.job_id == "job"
+    assert request.page_size == 1 and request.page_token == "cursor"
+    assert _claims(md["x-farmplan-caller"])["role"] == "admin"
+    assert client.get("/api/v1/catalog/imports/job/failures").status_code == 401
+    assert client.get("/api/v1/catalog/imports/job/failures?pageSize=-1", headers=HEADERS).status_code == 422

@@ -45,7 +45,7 @@ Compose-level variables in `.env.example`: `CATALOG_DB_NAME`, `CATALOG_DB_USER`,
 | --- | --- | --- |
 | `catalog-db-init` | one-off | `scripts/init_catalog_db.sh`: creates the role and database, revokes `PUBLIC`, enables `pg_trgm` (idempotent) |
 | `catalog-migrations` | one-off | Applies `services/catalog-service/migrations/*.sql` as the catalog role |
-| `catalog-service` | long-running | gRPC server; readiness requires schema marker `3` and a reachable database; mounts `catalog_uploads` read-write |
+| `catalog-service` | long-running | gRPC server; readiness requires schema marker `4` and a reachable database; mounts `catalog_uploads` read-write |
 | `catalog-worker` | long-running | Executes queued jobs; mounts datasets and `catalog_uploads` read-only |
 | `catalog-admin` | on demand (profile `catalog-admin`) | CLI; mounts datasets and `catalog_uploads` read-only |
 
@@ -81,7 +81,9 @@ The image `farmplan/catalog-service:dev` (`infra/docker/catalog-service.Dockerfi
 
    Without `--detach`, the admin container runs the job itself. That is useful for a one-off run, but the job stops if the container is killed; it can then be resumed with `resume <job_id>`.
 
-A dry run does not publish or mutate shared Silver. New public publication fails with `redistribution_not_allowed` unless both source and dataset permissions have been verified and recorded. Do not change permission flags merely to make an import pass. After genuine authorization, enqueue a new import/reprocess without `skipPublish`; a succeeded dry run is not resumed as a failed job.
+A dry run does not publish or mutate shared Silver. Catalog performs no automatic license checks: incoming dataset/source exclusion and shared-provenance/history/final publication license gates are removed entirely. False `redistribution_allowed` flags do not prevent import/reprocess, full reindex or publication. Redistribution flags, license and attribution metadata and provenance are preserved unchanged. The operator must establish and comply with applicable rights before using or publishing data; no legal right is granted. Identity, authentication/authorization, moderation, transaction/lease fencing and record-quality safety remain unchanged.
+
+Historical `recordsExcluded`/`datasetsExcluded` reports and `license_exclusion` issues remain readable and unchanged for older jobs; new imports produce no license exclusions. A previously succeeded excluded job remains terminal: enqueue a **new import job** for that dataset, without `skipPublish` if publication is intended. Do not automatically resume successful jobs or rewrite their reports. A succeeded dry run likewise requires a new job for publication.
 
 Alternatively, an admin can use REST: `POST /api/v1/catalog/datasets`, then `POST /api/v1/catalog/datasets/{id}/imports` with `{"skipPublish":true}`, then poll `GET /api/v1/catalog/imports/{id}`. File inputs accept optional `sha256` and `sizeBytes` expectations, including explicit size zero; supplied expectations are preserved through gRPC and checked on every attempt. Treeline CSV uses `adapter=treeline` and role `records`; see [its fixture contract](treeline-dataset.md).
 
@@ -99,11 +101,17 @@ Uploads are not deleted automatically. Remove unused `uploads/<id>` directories 
 
 ## Upgrading an existing Catalog
 
-Back up the Catalog database and stop old Catalog workers before applying migration `003_import_safety.sql`. Apply the migration set before updated services, not by deleting PostgreSQL volumes. The migration is additive/repeatable and sets schema marker `3`; an older schema cannot report ready. Rebuild both Gateway and Catalog because the protobuf contract has compatible new RPCs and optional file-size presence.
+The automatic license-check removal requires rebuilding **Catalog service and Catalog worker**. It adds **no migration or dependency**; existing migration prerequisites below still apply. No migration, dependency installation or rollout was performed by this documentation update, and no historical repair or permission-flag changes are included. Dry-run `skipPublish` behavior is unchanged.
+
+Back up the Catalog database and coordinate stopping old Catalog workers before applying the migration set through `004_publication_progress.sql`. Do not interrupt an active import merely to enable progress reporting; schedule rollout separately. Apply migrations before updated services, not by deleting PostgreSQL volumes. The migrations are additive/repeatable and set schema marker `4`; an older schema cannot report ready. Publication reporting uses one extra bounded database connection per publishing worker and does not change lease or cancellation authority. See [progress semantics and retention limitations](pipeline.md#externally-visible-publication-progress). Rebuild both Gateway and Catalog because the protobuf contract has compatible new RPCs and optional file-size presence.
 
 Old failed/cancelled or skip-publish in-place imports may have contaminated Silver before this change. The new publication guard blocks unsafe legacy checkpoints with `legacy_import_reconciliation_required`. Inspect and reconcile approved source data and heads explicitly; no automatic deletion/reset is provided. Approved identity conflicts report `reviewed_identity_conflict` and require source/review reconciliation, not a bypass.
 
 The final promotion serializes Catalog mutation transactions and holds its job fence until commit. Cancellation before that fence is honored; later cancellation sees the completed job rather than returning a false acceptance. Benchmark/tune large promotions on native hardware. Failed/dry-run staging and Bronze retention remain operational work.
+
+### Controlled cancellation of a fenced publication
+
+A cancellation request may wait behind the publication job-row fence. If immediate interruption is explicitly authorized, stop the worker with a bounded grace period (Compose may terminate it after the timeout), allowing PostgreSQL to roll back the open transaction. Keep all normal workers stopped, use the supported cancel command, then, if the job is still running with an expired lease, use a bounded one-shot recovery worker to honor cancellation. Inspect the terminal job status before restarting any workers. Do not delete volumes, modify license flags, or directly override job rows. A one-shot worker claims the oldest runnable job, so inspect other pending work before using it on a shared queue.
 
 ### CLI reference
 
@@ -144,6 +152,6 @@ Only `request.client.host` is used. The Gateway image disables Uvicorn proxy-hea
 
 ## Observability
 
-- **Health:** standard gRPC health. Service `""` reports process liveness; `farmplan.catalog.v1.CatalogService` checks live database/schema readiness. The additive `farmplan.health.v1.DiagnosticsService.Check` supplies uptime, UTC timestamps, component latency and separate database/schema results to Gateway `/health`. Each component has a 300 ms total budget, including pool acquisition; schema requires marker `3` and the current tables/selected columns, without reading plant/user records. `CATALOG_READINESS_INTERVAL_SECONDS` also refreshes readiness and existing Catalog version/size gauges. Diagnostics do not prove an import worker is progressing or a published dataset is complete. See [Gateway health diagnostics](../../services/api-gateway/README.md#health-diagnostics).
+- **Health:** standard gRPC health. Service `""` reports process liveness; `farmplan.catalog.v1.CatalogService` checks live database/schema readiness. The additive `farmplan.health.v1.DiagnosticsService.Check` supplies uptime, UTC timestamps, component latency and separate database/schema results to Gateway `/health`. Each component has a 300 ms total budget, including pool acquisition; schema requires marker `4` and the current tables/selected columns, without reading plant/user records. `CATALOG_READINESS_INTERVAL_SECONDS` also refreshes readiness and existing Catalog version/size gauges. Diagnostics do not prove an import worker is progressing or a published dataset is complete. See [Gateway health diagnostics](../../services/api-gateway/README.md#health-diagnostics).
 - **Metrics** (Prometheus, port 9102/9103): `catalog_grpc_requests_total`, `catalog_grpc_request_seconds`, `catalog_db_query_seconds`, `catalog_search_seconds`, `catalog_db_pool_connections`, `catalog_import_records_total`, `catalog_import_records_per_second`, `catalog_import_missing_properties_total`, `catalog_job_seconds`, `catalog_jobs_running`, `catalog_reindex_seconds`, `catalog_dataset_bytes`, `catalog_ready`, `catalog_published_plants`, `catalog_active_version_sequence`, `catalog_plant_version_bytes`.
 - **Logs:** one JSON object per line on stdout (`timestamp`, `level`, `logger`, `event` plus fields such as job id, stage, record counts, RPC method and status for degraded or failed calls). Tokens, secrets, request bodies, SQL parameters, and user identifiers are not logged; asyncpg/grpc internals are kept at WARNING.

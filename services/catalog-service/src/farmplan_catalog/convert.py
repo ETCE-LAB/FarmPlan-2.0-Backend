@@ -161,7 +161,52 @@ def dataset(row) -> catalog_pb2.Dataset:
         validated_at=ts(row["validated_at"]))
 
 
-def job(row, version_label: str = "") -> catalog_pb2.Job:
+def job_progress(progress):
+    return catalog_pb2.JobProgress(**{key: progress.get(key) or 0 for key in (
+        "records_read", "records_written", "records_unchanged", "records_failed", "records_total",
+        "records_per_second", "records_staged", "values_rejected")})
+
+
+def failure_category(stage, reason):
+    if stage in ("reference_review", "license_exclusion"):
+        return stage
+    return "value_rejection" if reason.startswith("value_") else "record_error"
+
+
+def import_report(row, counts):
+    totals = (row["progress"] or {}).get("totals", {})
+    phases = {stage: job_progress(value) for stage, value in totals.items()
+              if stage.startswith("bronze:") or stage == "normalize"}
+    normal = totals.get("normalize", {})
+    prepared = int(normal.get("records_staged") or 0)
+    dry = bool((row["options"] or {}).get("skip_publish"))
+    exclusion = (row["progress"] or {}).get("license_exclusion")
+    excluded = exclusion is not None
+    records_excluded = int((exclusion or {}).get("records") or 0)
+    datasets_excluded = int((exclusion or {}).get("datasets") or 0)
+    committed = row["status"] == "succeeded" and not dry and not excluded
+    records = int(normal.get("records_written") or 0) + int(normal.get("records_unchanged") or 0) if committed else 0
+    errors, values, reviews = (int(counts.get(k) or 0) for k in
+                              ("record_error", "value_rejection", "reference_review"))
+    warnings = bool(errors or values or reviews or excluded)
+    outcome = "Preparation only; no shared catalog writes or publication." if dry else (
+        "Dataset excluded by redistribution permissions; no shared catalog writes or publication." if excluded else
+        "Catalog transaction committed." if committed else "No catalog commit confirmed for this job.")
+    summary = (f"Job {row['status']}{' with warnings' if warnings else ''}. {outcome} "
+               f"{prepared} inputs prepared; {records} inputs committed; "
+               f"{records_excluded} inputs excluded; {datasets_excluded} datasets excluded; "
+               f"{errors} record errors; {values} values rejected; {reviews} records require reference review. "
+               + ("Catalog version associated with this job." if row["catalog_version_id"] else
+                  "No catalog version associated with this job.")
+               + ("" if committed else " Publication-time reference review is not confirmed."))
+    return catalog_pb2.ImportReport(has_warnings=warnings, summary=summary, dry_run=dry,
+        records_prepared=prepared, records_committed=records, published=bool(row["catalog_version_id"]),
+        record_errors=errors, values_rejected=values, reference_reviews=reviews, phases=phases,
+        reference_review_completed=committed, records_excluded=records_excluded,
+        datasets_excluded=datasets_excluded)
+
+
+def job(row, version_label: str = "", failure_counts=None) -> catalog_pb2.Job:
     progress = row["progress"] or {}
     return catalog_pb2.Job(
         id=str(row["job_id"]), kind=row["kind"], dataset_id=str(row["dataset_id"] or ""), status=row["status"],
@@ -170,11 +215,8 @@ def job(row, version_label: str = "") -> catalog_pb2.Job:
         finished_at=ts(row["finished_at"]), heartbeat_at=ts(row["heartbeat_at"]), catalog_version=version_label,
         options={k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in (row["options"] or {}).items()},
         attempt=row["attempt"],
-        progress=catalog_pb2.JobProgress(
-            records_read=int(progress.get("records_read") or 0), records_written=int(progress.get("records_written") or 0),
-            records_unchanged=int(progress.get("records_unchanged") or 0),
-            records_failed=int(progress.get("records_failed") or 0), records_total=int(progress.get("records_total") or 0),
-            records_per_second=float(progress.get("records_per_second") or 0)))
+        report=import_report(row, failure_counts or {}) if row["kind"] in ("import", "reprocess") else None,
+        progress=job_progress(progress))
 
 
 def property_input_value(message):

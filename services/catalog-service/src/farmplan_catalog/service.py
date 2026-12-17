@@ -609,7 +609,12 @@ class CatalogService(CatalogReadMixin, catalog_pb2_grpc.CatalogServiceServicer):
         if row["catalog_version_id"] is not None:
             label = await db.fetchval(conn, "version_label",
                 "SELECT label FROM catalog_version WHERE catalog_version_id = $1", row["catalog_version_id"]) or ""
-        return convert.job(row, label)
+        counts = await db.fetch(conn, "job_issue_counts",
+            "SELECT CASE WHEN stage = 'reference_review' THEN 'reference_review' "
+            "WHEN stage = 'license_exclusion' THEN 'license_exclusion' "
+            "WHEN starts_with(reason_code, 'value_') THEN 'value_rejection' ELSE 'record_error' END AS category, "
+            "count(*) AS count FROM catalog_job_failure WHERE job_id = $1 GROUP BY 1", row["job_id"])
+        return convert.job(row, label, {r["category"]: r["count"] for r in counts})
 
     async def StartDatasetImport(self, request, context):
         return await self._rpc("StartDatasetImport", context, self._start_import, request)
@@ -637,6 +642,36 @@ class CatalogService(CatalogReadMixin, catalog_pb2_grpc.CatalogServiceServicer):
                 raise NotFound("job not found")
             return await self._job_message(conn, row)
 
+    async def ListJobFailures(self, request, context):
+        return await self._rpc("ListJobFailures", context, self._list_job_failures, request)
+
+    async def _list_job_failures(self, request, caller):
+        auth.require_admin(caller)
+        job_id = queries.parse_uuid(request.job_id, "job_id")
+        size = self._page_size(request.page_size)
+        binding = {"job": str(job_id)}
+        after = self._decode(request.page_token, "job_failures", binding)
+        async with self._read() as conn:
+            await jobs.get(conn, job_id)
+            rows = await db.fetch(conn, "job_failures_page",
+                "SELECT failure_id, stage, external_id, reason_code FROM catalog_job_failure "
+                "WHERE job_id = $1 AND failure_id > $2 ORDER BY failure_id LIMIT $3",
+                job_id, int(after[0]) if after else 0, size + 1)
+        page, more = rows[:size], len(rows) > size
+        # Stored legacy messages may contain source values. Public diagnostics expose
+        # only fixed category guidance, identifiers and machine-readable reason codes.
+        messages = {"license_exclusion": "Dataset excluded: redistribution is not allowed; no shared catalog writes or publication.",
+                    "record_error": "Record skipped; inspect the original Bronze record for correction.",
+                    "value_rejection": "Invalid value omitted; the remaining record can still be imported.",
+                    "reference_review": "Reference retained in quarantine; human review required, not an identity key."}
+        response = catalog_pb2.ListJobFailuresResponse(has_more=more, failures=[
+            catalog_pb2.JobFailure(id=r["failure_id"], stage=r["stage"], external_id=r["external_id"] or "",
+                reason=r["reason_code"], category=convert.failure_category(r["stage"], r["reason_code"]),
+                message=messages[convert.failure_category(r["stage"], r["reason_code"])]) for r in page])
+        if more:
+            response.next_page_token = self.tokens.encode("job_failures", binding, [page[-1]["failure_id"]])
+        return response
+
     async def GetImportStatus(self, request, context):
         return await self._rpc("GetImportStatus", context, self._get_job, request, ("import", "reprocess"))
 
@@ -661,7 +696,7 @@ class CatalogService(CatalogReadMixin, catalog_pb2_grpc.CatalogServiceServicer):
         after = self._decode(request.page_token, "jobs", binding)
         async with self._read() as conn:
             rows = await db.fetch(conn, "job_list",
-                f"SELECT {jobs.JOB_COLUMNS} FROM catalog_job WHERE kind = ANY($1::text[]) "
+                f"SELECT {jobs.READ_COLUMNS} FROM catalog_job WHERE kind = ANY($1::text[]) "
                 "AND ($2::uuid IS NULL OR dataset_id = $2) AND (cardinality($3::text[]) = 0 OR status = ANY($3::text[])) "
                 "AND ($4::timestamptz IS NULL OR (created_at, job_id) < ($4, $5::uuid)) "
                 "ORDER BY created_at DESC, job_id DESC LIMIT $6",

@@ -418,3 +418,76 @@ async def test_planning_profiles_and_stream(env):
                                                 metadata=PLANNING):
             pass
     assert error.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+
+
+@pytest.mark.parametrize("records", [0, 7])
+async def test_license_exclusion_report_conversion(records):
+    from farmplan_catalog import convert
+
+    row = {"status": "succeeded", "options": {}, "catalog_version_id": None,
+           "progress": {"license_exclusion": {"records": records, "datasets": 1},
+                        "totals": {"normalize": {"records_staged": records,
+                                                  "records_written": records}}}}
+    report = convert.import_report(row, {"license_exclusion": records})
+    assert report.has_warnings and not report.dry_run
+    assert report.records_excluded == records and report.datasets_excluded == 1
+    assert report.records_prepared == records and report.records_committed == 0
+    assert report.record_errors == 0 and not report.reference_review_completed and not report.published
+    assert "no shared catalog writes or publication" in report.summary
+    assert "Catalog transaction committed" not in report.summary
+    assert convert.failure_category("license_exclusion", "redistribution_not_allowed") == "license_exclusion"
+    assert convert.failure_category("license_exclusion", "value_invalid") == "license_exclusion"
+
+    row["progress"].pop("license_exclusion")
+    row["options"] = {"skip_publish": True}
+    dry = convert.import_report(row, {})
+    assert dry.dry_run and not dry.has_warnings
+    assert dry.records_excluded == dry.datasets_excluded == dry.records_committed == 0
+    assert not dry.reference_review_completed and "Preparation only" in dry.summary
+
+
+async def test_import_report_and_paginated_sanitized_failures(env):
+    stub = env["stub"]
+    async with env["pool"].acquire() as conn:
+        job_id = str(await conn.fetchval("SELECT j.job_id FROM catalog_job j JOIN dataset d USING (dataset_id) "
+                                         "WHERE d.version_label = 'v1' AND j.status = 'succeeded' LIMIT 1"))
+    # Reuse the authoritative issue table, including historical unsafe message text.
+    async with env["pool"].acquire() as conn:
+        import uuid
+        for stage, reason in (("bronze:detail", "duplicate_external_id"),
+                              ("normalize", "value_out_of_range"),
+                              ("reference_review", "ambiguous_upstream_reference")):
+            await jobs.record_failure(conn, uuid.UUID(job_id), stage, "original-source-id", reason,
+                                      "SECRET source payload must not appear in API")
+    report_job = await stub.GetImportStatus(catalog_pb2.GetJobRequest(job_id=job_id), metadata=ADMIN)
+    report = report_job.report
+    assert report_job.status == "succeeded"
+    assert report.has_warnings and report.record_errors == 1
+    assert report.values_rejected >= 1 and report.reference_reviews == 1
+    assert report.records_prepared == 7
+    assert report.records_committed == 7 and report.published and not report.dry_run
+    assert report.phases["bronze:summary"].records_read == 7
+    assert report.phases["normalize"].records_staged == 7
+    assert "with warnings" in report.summary
+    seen, token = [], ""
+    while True:
+        page = await stub.ListJobFailures(catalog_pb2.ListJobFailuresRequest(
+            job_id=job_id, page_size=1, page_token=token), metadata=ADMIN)
+        seen.extend(page.failures)
+        if not page.has_more:
+            break
+        assert page.next_page_token
+        token = page.next_page_token
+    assert len({f.id for f in seen}) == len(seen)
+    assert {f.category for f in seen} == {"record_error", "value_rejection", "reference_review"}
+    assert all("SECRET" not in f.message for f in seen)
+    assert any(f.external_id == "original-source-id" for f in seen)
+    for md in (ALICE, GUEST, MODERATOR, ANONYMOUS):
+        await expect(grpc.StatusCode.PERMISSION_DENIED, stub.ListJobFailures(
+            catalog_pb2.ListJobFailuresRequest(job_id=job_id), metadata=md))
+    await expect(grpc.StatusCode.UNAUTHENTICATED, stub.ListJobFailures(
+        catalog_pb2.ListJobFailuresRequest(job_id=job_id)))
+    await expect(grpc.StatusCode.INVALID_ARGUMENT, stub.ListJobFailures(
+        catalog_pb2.ListJobFailuresRequest(job_id=job_id, page_token="tampered"), metadata=ADMIN))
+    await expect(grpc.StatusCode.NOT_FOUND, stub.ListJobFailures(
+        catalog_pb2.ListJobFailuresRequest(job_id="00000000-0000-0000-0000-000000000099"), metadata=ADMIN))

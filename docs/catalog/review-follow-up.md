@@ -19,13 +19,13 @@ This records the bounded implementation following the December 2026 Catalog revi
 | Concrete API bugs | Site-plus-plant filter validation; malformed Unicode tokens rejected; total-order profile hashing |
 | Missing Catalog reads | Overview, dataset-wide filter options, completeness, exact external-ID lookup and bounded published-version diff; `read_models.py`, `test_read_models.py`, Gateway integration tests |
 | CSV support | Streaming Treeline fixture adapter and PostgreSQL pipeline coverage; real legacy parity remains unverified |
-| Redistribution guard | New publication is blocked without source/dataset permission; tests authorize synthetic fixtures only |
+| Licensing metadata | Automatic redistribution checks were removed by explicit operator request on December 17; source/dataset flags and attribution remain metadata. Licensing responsibility belongs to operators; tests use synthetic fixtures only |
 | Anonymous abuse protection | Per-process peer/global token buckets, bounded state, 429/Retry-After; no forwarded-header trust; `test_catalog_rate_limit.py` |
 
 ## Intentionally outstanding
 
 1. **Legacy verification and cutover:** supply the source revision, approved assets and real consumer fixtures. Category mapping, multi-zone membership, page-number compatibility, full required detail coverage and reconciliation remain open. No legacy capability is declared complete or dropped.
-2. **Licensing:** a human must verify real Trefle/Treeline terms. Permission flags are enforcement inputs, not evidence of rights. Existing historical publications are not automatically withdrawn or repaired.
+2. **Licensing:** a human must verify real Trefle/Treeline terms. Permission flags are metadata only, not enforcement inputs or evidence of rights. Existing historical publications are not automatically withdrawn or repaired.
 3. **Outbox delivery:** agree event versions, consumers and delivery/acknowledgment behavior before adding a dispatcher. Planning, Analysis and Media domain consumers are not implemented. Empty delivery that marks events processed would lose legitimate work and is not a replacement.
 4. **Media and end-to-end Planning:** implement the responsible services and authorized contracts. Catalog now exposes private profiles, but the Planning service must decide how it persists authorized input snapshots. Opaque media references cannot yet be validated against a real Media service.
 5. **Operations:** distributed edge quotas, internal TLS/service identities, shared telemetry/correlation, backups/restores and staging/Bronze retention need operational design and acceptance. The local limiter is not a cross-replica guarantee and does not limit Identity verification or authenticated callers.

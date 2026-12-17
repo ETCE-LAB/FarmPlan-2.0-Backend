@@ -8,6 +8,8 @@ Migrations live in `services/catalog-service/migrations/` and are **repeatable**
 
 Migration `003_import_safety.sql` adds job-local staging, observation-dataset evidence, revision/job indexes, statement-level Silver/source/evidence locking and schema marker `3`. It is additive and repeatable; no historical rows or volumes are deleted. Apply it before updated code; readiness fails closed on an older marker. See [ADR 0008](../decisions/0008-catalog-publication-safety.md) for lock order and upgrade constraints.
 
+Migration `004_publication_progress.sql` adds a per-claim opaque token and independently committed operational observations in `catalog_job_progress`, and sets required schema marker `4`. These observations never grant lease authority or record committed catalog writes. The table deliberately has no foreign key to the fenced job row, avoiding a key-share lock deadlock. Status/list reads overlay only a matching running claim; terminal/reclaimed observations are ignored. Apply all migrations before updated code. Observation retention/cleanup remains open; see [progress semantics](pipeline.md#externally-visible-publication-progress).
+
 ## Mapping from the Draw.io model
 
 The user decision was "Draw.io diagram as gold core, UUID keys". The diagram entities are kept with their column names; the extensions needed for provenance, versioning, and moderation are added around them.
@@ -30,6 +32,7 @@ The user decision was "Draw.io diagram as gold core, UUID keys". The diagram ent
 | Bronze | `dataset` | One row per registered dataset version: source, adapter, files (relative paths, sizes, SHA-256), licence |
 | Bronze | `raw_record` | Original JSON per record and role (`summary`/`detail`), checksum, position. Unique per dataset, role, and external id |
 | Jobs | `catalog_job`, `catalog_job_failure` | Job queue with fenced lease/attempt, checkpoint, progress, statistics; per-record failure reports |
+| Operations | `catalog_job_progress` | Independently visible, claim-scoped publication phase, processed counters and worker heartbeat; not a checkpoint or lease |
 | Staging | `catalog_import_stage` | Normalized documents isolated by job, promoted only in the final atomic publication transaction |
 | Evidence | `catalog_observation_dataset` | Additional successful dataset/job evidence without rewriting original observation provenance/revisions |
 | Silver | `taxon` | Family and genus |
