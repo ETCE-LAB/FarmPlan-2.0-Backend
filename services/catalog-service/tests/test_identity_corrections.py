@@ -19,17 +19,17 @@ IDENTITY = ("scientific_name", "common_name", "family", "genus")
 
 
 async def imported_plant(stub, name="Malus domestica"):
-    page = await stub.ListPlants(pb.ListPlantsRequest(page_size=100), metadata=ANONYMOUS)
+    page = await stub.ListPlants(pb.ListPlantsRequest(page_size=100), metadata=ANONYMOUS())
     selected = next(p for p in page.plants if p.scientific_name == name)
-    return await stub.GetPlant(pb.GetPlantRequest(id=selected.id), metadata=ANONYMOUS)
+    return await stub.GetPlant(pb.GetPlantRequest(id=selected.id), metadata=ANONYMOUS())
 
 
 async def reindex(env):
     stub = env["stub"]
-    job = await stub.StartReindex(pb.StartReindexRequest(mode="full"), metadata=ADMIN)
+    job = await stub.StartReindex(pb.StartReindexRequest(mode="full"), metadata=ADMIN())
     status, result = await support.run_claimed(env["pool"], env["settings"], uuid.UUID(job.id))
     assert status == "succeeded", result["error_message"]
-    result = await stub.GetReindexStatus(pb.GetJobRequest(job_id=job.id), metadata=ADMIN)
+    result = await stub.GetReindexStatus(pb.GetJobRequest(job_id=job.id), metadata=ADMIN())
     assert result.status == "succeeded"
     return result.catalog_version
 
@@ -45,16 +45,16 @@ async def reindex(env):
 async def test_identity_correction_applies_only_supplied_fields_after_approval_and_reindex(env, patch):
     stub = env["stub"]
     before = await imported_plant(stub)
-    old_profile = await stub.GetPlantProfile(pb.GetPlantProfileRequest(plant_id=before.id), metadata=ANONYMOUS)
+    old_profile = await stub.GetPlantProfile(pb.GetPlantProfileRequest(plant_id=before.id), metadata=ANONYMOUS())
     contribution = await stub.CreateContribution(pb.CreateContributionRequest(
         plant_id=before.id, kind="correction", visibility="public", plant=pb.PlantContributionPayload(
-            **patch, note="Synthetic identity correction", reference="Synthetic review evidence")), metadata=ALICE)
+            **patch, note="Synthetic identity correction", reference="Synthetic review evidence")), metadata=ALICE())
     async with env["pool"].acquire() as conn:
         payload = await conn.fetchval("SELECT payload FROM plant_contribution WHERE contribution_id = $1",
                                       uuid.UUID(contribution.id))
         assert set(payload) & set(IDENTITY) == set(patch)
         original = dict(await conn.fetchrow("SELECT * FROM plant WHERE plant_id = $1", uuid.UUID(before.id)))
-    assert await stub.GetPlant(pb.GetPlantRequest(id=before.id), metadata=ANONYMOUS) == before
+    assert await stub.GetPlant(pb.GetPlantRequest(id=before.id), metadata=ANONYMOUS()) == before
     reviewed = await approve(stub, contribution)
     assert reviewed.status == "approved" and reviewed.reviewed_by == support.MODERATOR_ID
     async with env["pool"].acquire() as conn:
@@ -83,22 +83,22 @@ async def test_identity_correction_applies_only_supplied_fields_after_approval_a
                                    "AND aggregate_id = $1", contribution.id) == 1
     # Approval changes Silver, not an already published version, even for the contributor.
     for caller in (ANONYMOUS, ALICE, MODERATOR, ADMIN):
-        assert await stub.GetPlant(pb.GetPlantRequest(id=before.id), metadata=caller) == before
+        assert await stub.GetPlant(pb.GetPlantRequest(id=before.id), metadata=caller()) == before
     latest = await reindex(env)
     assert latest != before.catalog_version
-    after = await stub.GetPlant(pb.GetPlantRequest(id=before.id), metadata=ANONYMOUS)
+    after = await stub.GetPlant(pb.GetPlantRequest(id=before.id), metadata=ANONYMOUS())
     assert after.id == before.id and after.catalog_version == latest
     for field in IDENTITY:
         assert getattr(after, field) == patch.get(field, getattr(before, field))
     assert values(after) == values(before)
     assert "user" not in after.sources
-    pinned = await stub.GetPlant(pb.GetPlantRequest(id=before.id, catalog_version=before.catalog_version), metadata=ALICE)
+    pinned = await stub.GetPlant(pb.GetPlantRequest(id=before.id, catalog_version=before.catalog_version), metadata=ALICE())
     pinned_profile = await stub.GetPlantProfile(pb.GetPlantProfileRequest(
-        plant_id=before.id, catalog_version=before.catalog_version), metadata=ALICE)
+        plant_id=before.id, catalog_version=before.catalog_version), metadata=ALICE())
     assert pinned == before and pinned_profile == old_profile
     query = patch.get("scientific_name") or patch.get("common_name")
     if query:
-        search = await stub.SearchPlants(pb.SearchPlantsRequest(query=query, mode=pb.SEARCH_MODE_FULLTEXT), metadata=ANONYMOUS)
+        search = await stub.SearchPlants(pb.SearchPlantsRequest(query=query, mode=pb.SEARCH_MODE_FULLTEXT), metadata=ANONYMOUS())
         assert before.id in {r.plant.id for r in search.results}
     if "scientific_name" in patch:
         assert any(n.name == before.scientific_name and n.kind == "synonym" and n.source == "community"
@@ -111,7 +111,7 @@ async def test_duplicate_identity_correction_rolls_back_approval_values_names_an
     before = await imported_plant(stub)
     if duplicate_kind == "verified-user":
         duplicate = await stub.CreatePlant(pb.CreatePlantRequest(
-            scientific_name="Duplicata verificata", visibility="public"), metadata=BOB)
+            scientific_name="Duplicata verificata", visibility="public"), metadata=BOB())
         await approve(stub, await plant_review(stub, duplicate.id, caller=BOB))
         await publish(env)
         name = duplicate.scientific_name
@@ -120,7 +120,7 @@ async def test_duplicate_identity_correction_rolls_back_approval_values_names_an
     contribution = await stub.CreateContribution(pb.CreateContributionRequest(
         plant_id=before.id, kind="correction", visibility="public", plant=pb.PlantContributionPayload(
             scientific_name=f"  {name.upper()}  ", common_name="Must roll back",
-            properties=[pb.PropertyInput(code="calories_per_kg", number=1234)])), metadata=ALICE)
+            properties=[pb.PropertyInput(code="calories_per_kg", number=1234)])), metadata=ALICE())
     async with env["pool"].acquire() as conn:
         head = await conn.fetchrow("SELECT * FROM plant WHERE plant_id = $1", uuid.UUID(before.id))
         observations = await conn.fetch("SELECT * FROM plant_property_observation WHERE plant_id = $1 ORDER BY observation_id",
@@ -128,7 +128,7 @@ async def test_duplicate_identity_correction_rolls_back_approval_values_names_an
         names = await conn.fetch("SELECT * FROM plant_name WHERE plant_id = $1 ORDER BY plant_name_id", uuid.UUID(before.id))
     error = await expect(grpc.StatusCode.FAILED_PRECONDITION, approve(stub, contribution))
     assert error["reason"] == "duplicate_plant"  # Existing gateway mapping is HTTP 409.
-    assert await stub.GetContribution(pb.GetContributionRequest(id=contribution.id), metadata=ALICE) == contribution
+    assert await stub.GetContribution(pb.GetContributionRequest(id=contribution.id), metadata=ALICE()) == contribution
     async with env["pool"].acquire() as conn:
         assert await conn.fetchrow("SELECT * FROM plant WHERE plant_id = $1", uuid.UUID(before.id)) == head
         assert await conn.fetch("SELECT * FROM plant_property_observation WHERE plant_id = $1 ORDER BY observation_id",
@@ -143,12 +143,12 @@ async def test_identity_correction_replacement_invalidates_stale_review_and_reje
     before = await imported_plant(stub)
     initial = await stub.CreateContribution(pb.CreateContributionRequest(
         plant_id=before.id, kind="correction", visibility="public", plant=pb.PlantContributionPayload(
-            scientific_name="Malus unreviewed", common_name="Old patch")), metadata=ALICE)
+            scientific_name="Malus unreviewed", common_name="Old patch")), metadata=ALICE())
     await expect(grpc.StatusCode.PERMISSION_DENIED, stub.ReviewContribution(pb.ReviewContributionRequest(
-        id=initial.id, expected_revision=initial.revision, decision="approve"), metadata=ALICE))
+        id=initial.id, expected_revision=initial.revision, decision="approve"), metadata=ALICE()))
     replacement = await stub.UpdateContribution(pb.UpdateContributionRequest(
         id=initial.id, expected_revision=initial.revision, plant=pb.PlantContributionPayload(
-            family="Replacementaceae")), metadata=ALICE)
+            family="Replacementaceae")), metadata=ALICE())
     error = await expect(grpc.StatusCode.ABORTED, approve(stub, initial))
     assert error["reason"] == "revision_mismatch"
     await approve(stub, replacement)
@@ -158,14 +158,14 @@ async def test_identity_correction_replacement_invalidates_stale_review_and_reje
         assert dict(identity) == {**{field: getattr(before, field) for field in IDENTITY}, "family": "Replacementaceae"}
     rejected = await stub.CreateContribution(pb.CreateContributionRequest(
         plant_id=before.id, kind="correction", visibility="public", plant=pb.PlantContributionPayload(
-            scientific_name="Malus rejecta")), metadata=BOB)
+            scientific_name="Malus rejecta")), metadata=BOB())
     await stub.ReviewContribution(pb.ReviewContributionRequest(
-        id=rejected.id, expected_revision=rejected.revision, decision="reject"), metadata=MODERATOR)
+        id=rejected.id, expected_revision=rejected.revision, decision="reject"), metadata=MODERATOR())
     async with env["pool"].acquire() as conn:
         assert await conn.fetchrow("SELECT scientific_name, common_name, family, genus FROM plant WHERE plant_id = $1",
                                   uuid.UUID(before.id)) == identity
     await reindex(env)
-    after = await stub.GetPlant(pb.GetPlantRequest(id=before.id), metadata=ANONYMOUS)
+    after = await stub.GetPlant(pb.GetPlantRequest(id=before.id), metadata=ANONYMOUS())
     assert after.scientific_name == before.scientific_name and after.family == "Replacementaceae"
 
 
@@ -173,23 +173,23 @@ async def test_third_party_identity_correction_preserves_verified_user_ownership
     stub = env["stub"]
     plant = await stub.CreatePlant(pb.CreatePlantRequest(
         scientific_name="Communis originalis", common_name="Original", family="Originalaceae", genus="Communis",
-        visibility="public"), metadata=ALICE)
+        visibility="public"), metadata=ALICE())
     await approve(stub, await plant_review(stub, plant.id))
     version = await publish(env)
     correction = await stub.CreateContribution(pb.CreateContributionRequest(
         plant_id=plant.id, kind="correction", visibility="public", plant=pb.PlantContributionPayload(
-            scientific_name="Communis correcta", common_name="Corrected")), metadata=BOB)
+            scientific_name="Communis correcta", common_name="Corrected")), metadata=BOB())
     await approve(stub, correction)
-    own = await stub.GetPlant(pb.GetPlantRequest(id=plant.id), metadata=ALICE)
+    own = await stub.GetPlant(pb.GetPlantRequest(id=plant.id), metadata=ALICE())
     assert own.scientific_name == "Communis correcta" and own.owner_id == support.ALICE_ID
     assert own.review_status == "verified" and own.visibility == "public"
-    assert (await stub.GetPlant(pb.GetPlantRequest(id=plant.id), metadata=ANONYMOUS)).scientific_name == plant.scientific_name
+    assert (await stub.GetPlant(pb.GetPlantRequest(id=plant.id), metadata=ANONYMOUS())).scientific_name == plant.scientific_name
     await reindex(env)
-    public = await stub.GetPlant(pb.GetPlantRequest(id=plant.id), metadata=ANONYMOUS)
+    public = await stub.GetPlant(pb.GetPlantRequest(id=plant.id), metadata=ANONYMOUS())
     assert public.scientific_name == "Communis correcta" and public.common_name == "Corrected"
     assert public.origin == "user" and public.family == "Originalaceae" and public.genus == "Communis"
     assert "user" not in public.sources and public.id == plant.id
-    pinned = await stub.GetPlant(pb.GetPlantRequest(id=plant.id, catalog_version=version["label"]), metadata=ALICE)
+    pinned = await stub.GetPlant(pb.GetPlantRequest(id=plant.id, catalog_version=version["label"]), metadata=ALICE())
     assert pinned.scientific_name == plant.scientific_name
 
 
@@ -218,14 +218,14 @@ async def register_source_update(env, label, *, species_id=501, patch=None, sour
     return await env["stub"].RegisterDataset(pb.RegisterDatasetRequest(
         source=source, adapter="trefle", name="Synthetic source reconciliation fixture", version_label=label,
         files=[pb.DatasetFile(**entry) for entry in files], redistribution_allowed=True,
-        license="Synthetic test fixture permission only"), metadata=ADMIN)
+        license="Synthetic test fixture permission only"), metadata=ADMIN())
 
 
 async def run_import(env, dataset_id, *, reprocess=False):
     job = await env["stub"].StartDatasetImport(pb.StartDatasetImportRequest(
-        dataset_id=dataset_id, reprocess=reprocess), metadata=ADMIN)
+        dataset_id=dataset_id, reprocess=reprocess), metadata=ADMIN())
     status, finished = await support.run_claimed(env["pool"], env["settings"], uuid.UUID(job.id))
-    reported = await env["stub"].GetImportStatus(pb.GetJobRequest(job_id=job.id), metadata=ADMIN)
+    reported = await env["stub"].GetImportStatus(pb.GetJobRequest(job_id=job.id), metadata=ADMIN())
     assert reported.status == status and reported.error_code == (finished["error_code"] or "")
     return status, reported
 
@@ -242,25 +242,25 @@ async def test_import_conflicts_with_reviewed_field_fail_closed_and_roll_back_al
     original = await imported_plant(stub, "Quercus robur")
     contribution = await stub.CreateContribution(pb.CreateContributionRequest(
         plant_id=original.id, kind="correction", visibility="public",
-        plant=pb.PlantContributionPayload(**{field: reviewed})), metadata=ALICE)
+        plant=pb.PlantContributionPayload(**{field: reviewed})), metadata=ALICE())
     approved = await approve(stub, contribution)
     await reindex(env)
-    reviewed_plant = await stub.GetPlant(pb.GetPlantRequest(id=original.id), metadata=ANONYMOUS)
+    reviewed_plant = await stub.GetPlant(pb.GetPlantRequest(id=original.id), metadata=ANONYMOUS())
     before = await authoritative_state(env)
     if mode == "source-update":
         dataset = await register_source_update(env, "conflicting-v2", species_id=504,
             patch={field: "Quercus sourceupdated" if field == "scientific_name" else "Source disagreement"})
     else:
-        datasets = await stub.ListDatasets(pb.ListDatasetsRequest(source="synthetic"), metadata=ADMIN)
+        datasets = await stub.ListDatasets(pb.ListDatasetsRequest(source="synthetic"), metadata=ADMIN())
         dataset = next(d for d in datasets.datasets if d.version_label == "v1")
     status, failed = await run_import(env, dataset.id, reprocess=mode == "reprocess")
     assert status == "failed" and failed.error_code == "reviewed_identity_conflict", failed.error_message
     assert field in failed.error_message and not failed.catalog_version
     assert await authoritative_state(env) == before
-    assert await stub.GetContribution(pb.GetContributionRequest(id=approved.id), metadata=ALICE) == approved
-    assert await stub.GetPlant(pb.GetPlantRequest(id=original.id), metadata=ANONYMOUS) == reviewed_plant
+    assert await stub.GetContribution(pb.GetContributionRequest(id=approved.id), metadata=ALICE()) == approved
+    assert await stub.GetPlant(pb.GetPlantRequest(id=original.id), metadata=ANONYMOUS()) == reviewed_plant
     assert await stub.GetPlant(pb.GetPlantRequest(
-        id=original.id, catalog_version=original.catalog_version), metadata=ANONYMOUS) == original
+        id=original.id, catalog_version=original.catalog_version), metadata=ANONYMOUS()) == original
 
 
 @pytest.mark.parametrize("protected", IDENTITY)
@@ -271,10 +271,10 @@ async def test_reconciled_source_can_update_unprotected_fields_without_changing_
                        "family": "Reviewedaceae", "genus": "Reviewedus"}
     contribution = await stub.CreateContribution(pb.CreateContributionRequest(
         plant_id=original.id, kind="correction", visibility="public",
-        plant=pb.PlantContributionPayload(**{protected: reviewed_values[protected]})), metadata=ALICE)
+        plant=pb.PlantContributionPayload(**{protected: reviewed_values[protected]})), metadata=ALICE())
     approved = await approve(stub, contribution)
     await reindex(env)
-    reviewed_plant = await stub.GetPlant(pb.GetPlantRequest(id=original.id), metadata=ANONYMOUS)
+    reviewed_plant = await stub.GetPlant(pb.GetPlantRequest(id=original.id), metadata=ANONYMOUS())
     async with env["pool"].acquire() as conn:
         refs = await conn.fetch("SELECT source_id, id_type, external_id, plant_id FROM plant_external_id "
             "WHERE plant_id = $1 AND id_type IN ('trefle_plant', 'trefle_species', 'powo') "
@@ -286,15 +286,15 @@ async def test_reconciled_source_can_update_unprotected_fields_without_changing_
     dataset = await register_source_update(env, "reconciled-v2", patch=source_values, height=600, version=1)
     status, result = await run_import(env, dataset.id)
     assert status == "succeeded", result.error_message
-    current = await stub.GetPlant(pb.GetPlantRequest(id=original.id), metadata=ANONYMOUS)
+    current = await stub.GetPlant(pb.GetPlantRequest(id=original.id), metadata=ANONYMOUS())
     assert current.id == original.id and current.origin == "imported"
     assert all(getattr(current, field) == source_values[field] for field in IDENTITY)
     assert current.author == source_values["author"] and values(current)["avg_height_cm"] == 600
-    assert await stub.GetContribution(pb.GetContributionRequest(id=approved.id), metadata=ALICE) == approved
+    assert await stub.GetContribution(pb.GetContributionRequest(id=approved.id), metadata=ALICE()) == approved
     assert await stub.GetPlant(pb.GetPlantRequest(
-        id=original.id, catalog_version=original.catalog_version), metadata=ANONYMOUS) == original
+        id=original.id, catalog_version=original.catalog_version), metadata=ANONYMOUS()) == original
     assert await stub.GetPlant(pb.GetPlantRequest(
-        id=original.id, catalog_version=reviewed_plant.catalog_version), metadata=ANONYMOUS) == reviewed_plant
+        id=original.id, catalog_version=reviewed_plant.catalog_version), metadata=ANONYMOUS()) == reviewed_plant
     async with env["pool"].acquire() as conn:
         assert await conn.fetch("SELECT plant_id FROM plant ORDER BY plant_id") == ids
         assert await conn.fetch("SELECT source_id, id_type, external_id, plant_id FROM plant_external_id "
@@ -309,13 +309,13 @@ async def test_latest_approved_correction_wins_per_field_when_source_is_explicit
                   {"common_name": "Latest review"}):
         correction = await stub.CreateContribution(pb.CreateContributionRequest(
             plant_id=plant.id, kind="correction", visibility="public",
-            plant=pb.PlantContributionPayload(**patch)), metadata=ALICE)
+            plant=pb.PlantContributionPayload(**patch)), metadata=ALICE())
         await approve(stub, correction)
     dataset = await register_source_update(env, "latest-reconciled", patch={
         "scientific_name": "Malus reviewed", "common_name": "Latest review", "author": "Source update"})
     status, result = await run_import(env, dataset.id)
     assert status == "succeeded", result.error_message
-    current = await stub.GetPlant(pb.GetPlantRequest(id=plant.id), metadata=ANONYMOUS)
+    current = await stub.GetPlant(pb.GetPlantRequest(id=plant.id), metadata=ANONYMOUS())
     assert current.scientific_name == "Malus reviewed" and current.common_name == "Latest review"
     assert current.author == "Source update" and current.id == plant.id
 
@@ -325,7 +325,7 @@ async def test_reviewed_scientific_identity_cannot_be_recreated_through_another_
     plant = await imported_plant(stub)
     correction = await stub.CreateContribution(pb.CreateContributionRequest(
         plant_id=plant.id, kind="correction", visibility="public",
-        plant=pb.PlantContributionPayload(scientific_name="Malus reviewed")), metadata=ALICE)
+        plant=pb.PlantContributionPayload(scientific_name="Malus reviewed")), metadata=ALICE())
     await approve(stub, correction)
     await reindex(env)
     async with env["pool"].acquire() as conn:
@@ -350,7 +350,7 @@ async def test_reviewed_original_scientific_name_is_not_a_new_plant_without_stab
     plant = await imported_plant(stub)
     correction = await stub.CreateContribution(pb.CreateContributionRequest(
         plant_id=plant.id, kind="correction", visibility="public",
-        plant=pb.PlantContributionPayload(scientific_name="Malus reviewed")), metadata=ALICE)
+        plant=pb.PlantContributionPayload(scientific_name="Malus reviewed")), metadata=ALICE())
     await approve(stub, correction)
     before = await authoritative_state(env)
     async with env["pool"].acquire() as conn:

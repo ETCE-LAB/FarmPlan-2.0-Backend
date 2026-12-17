@@ -2,6 +2,16 @@
 
 This record complements, and does not replace, the mandatory commit trailers and pull-request disclosures in [CONTRIBUTING.md](../CONTRIBUTING.md). Record exact provider/model identifiers, affected files or sections, assistance type, and validation. Never guess missing historical model identities. Do not store private prompts, credentials, or personal data.
 
+## 2026-12-17 — Refresh Catalog test callers at RPC time
+
+- **AI-Assisted:** yes.
+- **AI-Model:** OpenAI GPT-6.1-Sol.
+- **Co-authored-by:** OpenAI GPT-6.1-Sol <openai-gpt-6.1-sol@contributors.invalid>.
+- **Scope:** Catalog `tests/test_grpc.py`, `test_security_regressions.py`, `test_identity_corrections.py`, `test_read_models.py`, `test_uploads.py`, `test_unit.py`, Catalog testing documentation and this entry. Preserved unrelated local changes.
+- **Assistance:** traced the supplied CI run's 22 authentication failures to caller contexts signed at collection time and expiring after 60 seconds plus 30 seconds leeway. Replaced static contexts with per-RPC factories, including caller loops and review helpers. Added deterministic 600-second clock-advance unit and real gRPC regressions proving old-token rejection, fresh-token acceptance and preserved roles. No production auth changes, longer token lifetime, skipped/disabled tests or CI bypasses.
+- **Validation:** targeted six-file run passed 171 tests; full `CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q --tb=short` passed 835 tests, no skips, three existing warnings plus pytest-asyncio configuration warning. Used the separate disposable PostGIS server. Whitespace and Compose configuration checks passed. Independent static review found no actionable issue. Exact commands are in [Catalog testing](catalog/testing.md#ci-caller-token-expiry-regression-2026-12-17).
+- **Boundaries:** no commits, pushes, deployments, operational data changes or production authentication weakening. Local Python 3.11 validation does not establish a successful Python 3.12 GitHub run; GitHub CLI returns HTTP 401, so remote revalidation remains pending. Full legacy parity and rebuilt-stack acceptance remain unverified.
+
 ## 2026-12-17 — Prepare the Catalog integration commit for the upload branch
 
 - **AI-Assisted:** yes.

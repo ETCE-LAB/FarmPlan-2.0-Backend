@@ -264,6 +264,35 @@ def test_invalid_caller_contexts_are_rejected(token):
         auth.verify_caller(SECRET, token)
 
 
+@pytest.mark.parametrize("module_name", [
+    "test_grpc", "test_security_regressions", "test_identity_corrections", "test_read_models", "test_uploads",
+])
+def test_rpc_caller_factories_refresh_tokens_after_collection_delay(monkeypatch, module_name):
+    import importlib
+    from types import SimpleNamespace
+
+    module = importlib.import_module(module_name)
+    clock = [1_700_000_000]
+    monkeypatch.setattr(auth, "time", SimpleNamespace(time=lambda: clock[0]))
+    callers = [getattr(module, name) for name in
+               ("ALICE", "BOB", "ADMIN", "MODERATOR", "GUEST", "ANONYMOUS", "PLANNING")
+               if hasattr(module, name)]
+    assert callers
+    secret = support.INTERNAL_SECRET.encode()
+    for factory in callers:
+        old_token = dict(factory())[auth.METADATA_KEY]
+        original = auth.verify_caller(secret, old_token)
+        clock[0] += 600
+        with pytest.raises(auth.Unauthenticated, match="expired caller context"):
+            auth.verify_caller(secret, old_token)
+        fresh_token = dict(factory())[auth.METADATA_KEY]
+        assert fresh_token != old_token
+        assert auth.verify_caller(secret, fresh_token) == original
+        # Fresh test tokens keep the normal short lifetime, not a CI-only bypass.
+        with pytest.raises(auth.Unauthenticated, match="expired caller context"):
+            auth.verify_caller(secret, fresh_token, now=clock[0] + 91)
+
+
 def test_tampered_caller_claims_are_rejected():
     token = auth.sign_caller(SECRET, support.ALICE_ID, "user", "user", "api-gateway")
     version, body, signature = token.split(".")

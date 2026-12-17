@@ -30,6 +30,23 @@ export CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55432/post
 
 Without `CATALOG_TEST_DATABASE_URL`, the database suites and the live Gateway test are skipped. CI sets the variable using a PostGIS service container.
 
+## CI caller-token expiry regression (2026-12-17)
+
+The supplied GitHub CI log reported 22 failures and 807 passes over 106.53 seconds. Security and upload RPCs failed with `UNAUTHENTICATED`: module-level caller metadata had been signed during collection with the normal 60-second lifetime and 30-second verification leeway. Later tests exceeded that window. The pytest-asyncio fixture-scope warning was not the failure cause.
+
+Catalog gRPC, security, identity-correction, read-model and upload tests now retain caller factories rather than signed tokens, and invoke each factory immediately before an RPC, including loop variables and shared review helpers. Production signing, expiry, authorization and token lifetime are unchanged. Historical malformed/forged/expired-token rejection tests remain intact.
+
+Deterministic regressions advance the authentication clock by 600 seconds without sleeping: all caller factories issue fresh short-lived tokens, the real gRPC server rejects the old admin token, accepts a newly signed admin context, denies an authenticated non-admin, and permits anonymous published reads.
+
+Executed against the separate disposable PostGIS server, not operational data:
+
+```sh
+CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q services/catalog-service/tests/test_unit.py services/catalog-service/tests/test_grpc.py services/catalog-service/tests/test_security_regressions.py services/catalog-service/tests/test_identity_corrections.py services/catalog-service/tests/test_read_models.py services/catalog-service/tests/test_uploads.py --tb=short
+CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q --tb=short
+```
+
+Targeted: **171 passed**. Full suite: **835 passed, no skips**, three existing warnings plus the existing pytest-asyncio configuration warning. `git --no-pager diff --check` and `docker compose -f infra/compose.yaml config --quiet` passed. Independent static review found no missed factory invocations or weakened security expectations. Local execution uses Python 3.11; the Python 3.12 GitHub rerun remains unverified because GitHub CLI authentication is unavailable. No service code, CI configuration, operational jobs or deployed services were changed.
+
 ## License-check removal validation (2026-12-17)
 
 At the operator's explicit request, Catalog no longer checks source/dataset licensing during import, reprocessing, full reindex or publication. Stored licensing metadata and historical exclusion reports remain unchanged. This supersedes the license-denial/exclusion behavior in the historical validation sections below; it does not grant legal rights.

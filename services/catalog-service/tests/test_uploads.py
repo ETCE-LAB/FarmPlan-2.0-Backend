@@ -5,6 +5,7 @@ and walk the GUI import flow: upload → register → dry run (validate) → rep
 """
 import hashlib
 import json
+from functools import partial
 
 import grpc
 import pytest
@@ -20,8 +21,8 @@ from farmplan_catalog.uploads import UploadWriter
 import support
 from support import ADMIN_ID, ALICE_ID, metadata
 
-ADMIN = metadata(ADMIN_ID, role="admin")
-ALICE = metadata(ALICE_ID)
+ADMIN = partial(metadata, ADMIN_ID, role="admin")
+ALICE = partial(metadata, ALICE_ID)
 
 
 # ----- path resolution and writer (no database) -----
@@ -178,8 +179,8 @@ async def _run_pending_jobs(env):
 @pytestmark_db
 async def test_import_setup_lists_sources_and_adapters_for_administrators(env):
     await expect(grpc.StatusCode.PERMISSION_DENIED, env["stub"].ListDataSources(
-        catalog_pb2.ListDataSourcesRequest(), metadata=ALICE))
-    response = await env["stub"].ListDataSources(catalog_pb2.ListDataSourcesRequest(), metadata=ADMIN)
+        catalog_pb2.ListDataSourcesRequest(), metadata=ALICE()))
+    response = await env["stub"].ListDataSources(catalog_pb2.ListDataSourcesRequest(), metadata=ADMIN())
     codes = [s.source.code for s in response.sources]
     assert {"official", "trefle", "synthetic"} <= set(codes)
     trefle = next(s for s in response.sources if s.source.code == "trefle")
@@ -193,7 +194,7 @@ async def test_uploaded_files_go_through_validation_and_publication(env, tmp_pat
     stub, files = env["stub"], _fixture_bytes(tmp_path)
     uploaded = {}
     for role, data in files.items():
-        result = await stub.UploadDatasetFile(_messages(role, data), metadata=ADMIN)
+        result = await stub.UploadDatasetFile(_messages(role, data), metadata=ADMIN())
         assert result.role == role and result.size_bytes == len(data)
         assert result.sha256 == hashlib.sha256(data).hexdigest()
         assert result.path == f"uploads/{result.upload_id}/{role}.json"
@@ -202,20 +203,20 @@ async def test_uploaded_files_go_through_validation_and_publication(env, tmp_pat
     dataset = await stub.RegisterDataset(catalog_pb2.RegisterDatasetRequest(
         source="synthetic", adapter="trefle", name="Uploaded", version_label="upload-v1", redistribution_allowed=True,
         files=[catalog_pb2.DatasetFile(role=r, path=u.path, sha256=u.sha256, size_bytes=u.size_bytes)
-               for r, u in uploaded.items()]), metadata=ADMIN)
+               for r, u in uploaded.items()]), metadata=ADMIN())
     # Step 2 of the GUI: a dry run validates and stages without publishing.
     dry = await stub.StartDatasetImport(catalog_pb2.StartDatasetImportRequest(
-        dataset_id=dataset.id, skip_publish=True), metadata=ADMIN)
+        dataset_id=dataset.id, skip_publish=True), metadata=ADMIN())
     await _run_pending_jobs(env)
-    dry = await stub.GetImportStatus(catalog_pb2.GetJobRequest(job_id=dry.id), metadata=ADMIN)
+    dry = await stub.GetImportStatus(catalog_pb2.GetJobRequest(job_id=dry.id), metadata=ADMIN())
     assert dry.status == "succeeded" and dry.catalog_version == "" and dry.progress.records_failed == 0
     # Step 3: promote from the stored raw records.
     final = await stub.StartDatasetImport(catalog_pb2.StartDatasetImportRequest(
-        dataset_id=dataset.id, reprocess=True), metadata=ADMIN)
+        dataset_id=dataset.id, reprocess=True), metadata=ADMIN())
     await _run_pending_jobs(env)
-    final = await stub.GetImportStatus(catalog_pb2.GetJobRequest(job_id=final.id), metadata=ADMIN)
+    final = await stub.GetImportStatus(catalog_pb2.GetJobRequest(job_id=final.id), metadata=ADMIN())
     assert final.status == "succeeded" and final.catalog_version == "v1", final.error_message
-    sources = await stub.ListDataSources(catalog_pb2.ListDataSourcesRequest(), metadata=ADMIN)
+    sources = await stub.ListDataSources(catalog_pb2.ListDataSourcesRequest(), metadata=ADMIN())
     synthetic = next(s for s in sources.sources if s.source.code == "synthetic")
     assert synthetic.dataset_count == 1 and synthetic.latest_dataset_id == dataset.id
     assert synthetic.latest_dataset_status == "imported"
@@ -226,46 +227,46 @@ async def test_corrupt_upload_fails_validation_without_publishing(env):
     stub = env["stub"]
     uploaded = []
     for role, data in (("summary", b"[]"), ("detail", b'{"not": "an array"}')):
-        uploaded.append(await stub.UploadDatasetFile(_messages(role, data), metadata=ADMIN))
+        uploaded.append(await stub.UploadDatasetFile(_messages(role, data), metadata=ADMIN()))
     dataset = await stub.RegisterDataset(catalog_pb2.RegisterDatasetRequest(
         source="synthetic", adapter="trefle", name="Corrupt", version_label="upload-corrupt",
         files=[catalog_pb2.DatasetFile(role=u.role, path=u.path, sha256=u.sha256, size_bytes=u.size_bytes)
-               for u in uploaded]), metadata=ADMIN)
+               for u in uploaded]), metadata=ADMIN())
     job = await stub.StartDatasetImport(catalog_pb2.StartDatasetImportRequest(
-        dataset_id=dataset.id, skip_publish=True), metadata=ADMIN)
+        dataset_id=dataset.id, skip_publish=True), metadata=ADMIN())
     await _run_pending_jobs(env)
-    job = await stub.GetImportStatus(catalog_pb2.GetJobRequest(job_id=job.id), metadata=ADMIN)
+    job = await stub.GetImportStatus(catalog_pb2.GetJobRequest(job_id=job.id), metadata=ADMIN())
     assert job.status == "failed" and job.error_code == "invalid_format"
 
 
 @pytestmark_db
 async def test_upload_rejections_leave_no_files(env):
     stub, before = env["stub"], set(env["upload_root"].iterdir())
-    await expect(grpc.StatusCode.PERMISSION_DENIED, stub.UploadDatasetFile(_messages("summary", b"[]"), metadata=ALICE))
+    await expect(grpc.StatusCode.PERMISSION_DENIED, stub.UploadDatasetFile(_messages("summary", b"[]"), metadata=ALICE()))
     error = await expect(grpc.StatusCode.INVALID_ARGUMENT,
-                         stub.UploadDatasetFile(_messages("summary", b"[]", header=False), metadata=ADMIN))
+                         stub.UploadDatasetFile(_messages("summary", b"[]", header=False), metadata=ADMIN()))
     assert error["reason"] == "header_required"
     error = await expect(grpc.StatusCode.INVALID_ARGUMENT,
-                         stub.UploadDatasetFile(_messages("records", b"[]"), metadata=ADMIN))
+                         stub.UploadDatasetFile(_messages("records", b"[]"), metadata=ADMIN()))
     assert error["reason"] == "invalid_role"
 
     def truncated():
         yield catalog_pb2.UploadDatasetFileRequest(header=catalog_pb2.UploadDatasetFileHeader(
             adapter="trefle", role="summary", size_bytes=10))
         yield catalog_pb2.UploadDatasetFileRequest(chunk=b"[1]")
-    error = await expect(grpc.StatusCode.INVALID_ARGUMENT, stub.UploadDatasetFile(truncated(), metadata=ADMIN))
+    error = await expect(grpc.StatusCode.INVALID_ARGUMENT, stub.UploadDatasetFile(truncated(), metadata=ADMIN()))
     assert error["reason"] == "size_mismatch"
 
     def duplicate_header():
         yield from _messages("summary", b"[]")
         yield catalog_pb2.UploadDatasetFileRequest(header=catalog_pb2.UploadDatasetFileHeader(
             adapter="trefle", role="summary"))
-    error = await expect(grpc.StatusCode.INVALID_ARGUMENT, stub.UploadDatasetFile(duplicate_header(), metadata=ADMIN))
+    error = await expect(grpc.StatusCode.INVALID_ARGUMENT, stub.UploadDatasetFile(duplicate_header(), metadata=ADMIN()))
     assert error["reason"] == "duplicate_header"
     error = await expect(grpc.StatusCode.RESOURCE_EXHAUSTED, stub.UploadDatasetFile(
-        _messages("summary", b"x" * (1024 * 1024 + 1), declared=False, chunk=256 * 1024), metadata=ADMIN))
+        _messages("summary", b"x" * (1024 * 1024 + 1), declared=False, chunk=256 * 1024), metadata=ADMIN()))
     assert error["reason"] == "upload_too_large"
     error = await expect(grpc.StatusCode.FAILED_PRECONDITION,
-                         env["disabled"].UploadDatasetFile(_messages("summary", b"[]"), metadata=ADMIN))
+                         env["disabled"].UploadDatasetFile(_messages("summary", b"[]"), metadata=ADMIN()))
     assert error["reason"] == "uploads_disabled"
     assert set(env["upload_root"].iterdir()) == before
