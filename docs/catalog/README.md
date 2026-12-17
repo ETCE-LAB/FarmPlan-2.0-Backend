@@ -71,7 +71,7 @@ Observations are never updated in place; a changed value supersedes the previous
 
 - The `catalog_outbox` rows are written transactionally, but there is no dispatcher yet (ADR 0002 target).
 - Images in the Trefle export are not imported (licences are mostly "All rights reserved"; media belongs to the Media service). They remain in the bronze raw records.
-- The Trefle licence is unverified, so `redistribution_allowed` is `false`; new publication is blocked until applicable source and dataset permissions are verified (see [data sources](data-sources.md)).
+- The Trefle licence remains unverified and `redistribution_allowed` defaults to `false`, but these flags are metadata only: Catalog does not enforce licensing during import or publication. Operators must verify rights before distributing data (see [data sources](data-sources.md)).
 - Approved contributions change Silver data immediately. They appear in the published catalog only after the next version is published (`reindex --mode full` or an import).
 - Approved identity corrections apply to Silver while preserving UUIDs and prior Gold. Conflicting source reimports fail with `reviewed_identity_conflict` and require explicit reconciliation.
 - `StreamPlantProfiles` pins a version. If retention retires that version during a very long stream, the remaining batches of the stream can no longer be read and the stream fails; clients must restart it on the latest version.

@@ -80,6 +80,7 @@ services:
       IDENTITY_SERVICE_ADDRESS: identity-service:50051
       FARM_SERVICE_ADDRESS: farm-service:50051
       CATALOG_SERVICE_ADDRESS: ${CATALOG_SERVICE_ADDRESS:-catalog-service:50051}
+      CATALOG_UPLOAD_TIMEOUT_SECONDS: ${CATALOG_UPLOAD_TIMEOUT_SECONDS:-3600}
       CATALOG_ANONYMOUS_PER_IP_PER_MINUTE: ${CATALOG_ANONYMOUS_PER_IP_PER_MINUTE:-120}
       CATALOG_ANONYMOUS_PER_IP_BURST: ${CATALOG_ANONYMOUS_PER_IP_BURST:-120}
       CATALOG_ANONYMOUS_GLOBAL_PER_MINUTE: ${CATALOG_ANONYMOUS_GLOBAL_PER_MINUTE:-600}
@@ -209,6 +210,9 @@ services:
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-local-development-only-internal-auth-secret-change-me}
       CATALOG_PAGE_TOKEN_SECRET: ${CATALOG_PAGE_TOKEN_SECRET:-local-development-only-page-token-secret-change-me}
       CATALOG_DATASET_ROOT: /datasets
+      CATALOG_UPLOAD_ROOT: /uploads
+      CATALOG_UPLOAD_MAX_BYTES: ${CATALOG_UPLOAD_MAX_BYTES:-2147483648}
+      CATALOG_UPLOAD_TIMEOUT_SECONDS: ${CATALOG_UPLOAD_TIMEOUT_SECONDS:-3600}
       CATALOG_DB_POOL_MAX: ${CATALOG_DB_POOL_MAX:-10}
       CATALOG_DEFAULT_PAGE_SIZE: ${CATALOG_DEFAULT_PAGE_SIZE:-50}
       CATALOG_MAX_PAGE_SIZE: ${CATALOG_MAX_PAGE_SIZE:-200}
@@ -218,6 +222,9 @@ services:
       LOG_LEVEL: ${CATALOG_LOG_LEVEL:-INFO}
     ports:
       - "${CATALOG_METRICS_BIND_ADDRESS:-127.0.0.1}:${CATALOG_METRICS_PORT:-9102}:9102"
+    volumes:
+      # Only the gRPC service writes uploads; workers and admin processes read them.
+      - catalog_uploads:/uploads
     depends_on:
       catalog-migrations:
         condition: service_completed_successfully
@@ -234,6 +241,7 @@ services:
       CATALOG_WORKER_METRICS_PORT: "9103"
     volumes:
       - ${CATALOG_DATASET_DIR:-../data/catalog}:/datasets:ro
+      - catalog_uploads:/uploads:ro
     healthcheck:
       disable: true
     depends_on:
@@ -255,6 +263,7 @@ services:
       <<: *catalog-env
     volumes:
       - ${CATALOG_DATASET_DIR:-../data/catalog}:/datasets:ro
+      - catalog_uploads:/uploads:ro
     healthcheck:
       disable: true
     depends_on:
@@ -367,3 +376,4 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  catalog_uploads:

@@ -17,7 +17,16 @@ from .errors import AlreadyExists, FailedPrecondition, NotFound
 
 JOB_COLUMNS = ("job_id, kind, dataset_id, status, stage, options, checkpoint, progress, cancel_requested, attempt, "
                "error_code, error_message, requested_by, lease_owner, lease_expires_at, heartbeat_at, "
-               "catalog_version_id, created_at, started_at, finished_at")
+               "catalog_version_id, created_at, started_at, finished_at, claim_token")
+
+# Correlated scalar reads use the same snapshot as the authoritative job row.
+READ_COLUMNS = ", ".join(
+    (f"COALESCE((SELECT p.{column} FROM catalog_job_progress p WHERE "
+     f"p.job_id = catalog_job.job_id AND p.claim_token = catalog_job.claim_token "
+     f"AND catalog_job.status = 'running'), catalog_job.{column}) AS {column}")
+    if column in ("stage", "progress", "heartbeat_at") else column
+    for column in JOB_COLUMNS.split(", ")
+)
 
 
 class LeaseLost(Exception):
@@ -45,7 +54,7 @@ async def enqueue(conn, kind: str, dataset_id=None, options=None, requested_by=N
 
 
 async def get(conn, job_id):
-    row = await db.fetchrow(conn, "job_get", f"SELECT {JOB_COLUMNS} FROM catalog_job WHERE job_id = $1", job_id)
+    row = await db.fetchrow(conn, "job_get", f"SELECT {READ_COLUMNS} FROM catalog_job WHERE job_id = $1", job_id)
     if row is None:
         raise NotFound("job not found")
     return row
@@ -64,7 +73,7 @@ async def claim(conn, worker_id: str, lease_seconds: int, max_attempts: int, job
         return await db.fetchrow(conn, "job_claim",
             f"UPDATE catalog_job SET status = 'running', lease_owner = $1, "
             f"lease_expires_at = clock_timestamp() + make_interval(secs => $2), "
-            f"heartbeat_at = clock_timestamp(), attempt = attempt + 1, "
+            f"heartbeat_at = clock_timestamp(), attempt = attempt + 1, claim_token = gen_random_uuid(), "
             f"started_at = COALESCE(started_at, now()), updated_at = now() WHERE job_id = ("
             f"  SELECT job_id FROM catalog_job WHERE ($3::uuid IS NULL OR job_id = $3) AND "
             f"  (status = 'queued' OR (status = 'running' AND lease_expires_at < clock_timestamp())) "
@@ -72,12 +81,13 @@ async def claim(conn, worker_id: str, lease_seconds: int, max_attempts: int, job
             worker_id, float(lease_seconds), job_id)
 
 
-async def fence(conn, job_id, worker_id: str, attempt=None):
+async def fence(conn, job_id, worker_id: str, attempt=None, claim_token=None):
     """Lock and validate a claim before committing domain changes on its behalf."""
     row = await db.fetchrow(conn, "job_fence",
         "SELECT * FROM catalog_job WHERE job_id = $1 FOR UPDATE", job_id)
     if row is None or row["status"] != "running" or row["lease_owner"] != worker_id \
-            or (attempt is not None and row["attempt"] != attempt):
+            or (attempt is not None and row["attempt"] != attempt) \
+                        or (claim_token is not None and row["claim_token"] != claim_token):
         raise LeaseLost()
     # Evaluate after acquiring the row lock, not before a potentially long lock wait.
     valid = await db.fetchval(conn, "job_lease_valid", "SELECT $1::timestamptz > clock_timestamp()", row["lease_expires_at"])
@@ -104,24 +114,33 @@ async def save(conn, job_id, worker_id: str, lease_seconds: int, *, stage=None, 
 
 
 async def finish(conn, job_id, worker_id: str, status: str, *, error_code=None, error_message=None,
-                 catalog_version_id=None, progress=None, stage=None, attempt=None) -> bool:
+                 catalog_version_id=None, progress=None, stage=None, attempt=None, claim_token=None,
+                 allow_expired_failure=False) -> bool:
+    # Rollback can restore an expired lease. Only terminal errors may be recorded
+    # without a live lease, and only by the exact, still-current claim. The atomic
+    # UPDATE serializes against takeover; this grants no domain-write authority.
+    if allow_expired_failure and (status not in ("failed", "cancelled") or attempt is None or claim_token is None):
+        raise ValueError("expired failure requires a terminal error and exact claim")
     result = await db.execute(conn, "job_finish",
         "UPDATE catalog_job SET status = $3, error_code = $4, error_message = $5, catalog_version_id = "
         "COALESCE($6, catalog_version_id), progress = progress || COALESCE($7, '{}'::jsonb), stage = COALESCE($8, stage), "
         "finished_at = now(), lease_owner = NULL, lease_expires_at = NULL, updated_at = now() "
         "WHERE job_id = $1 AND lease_owner = $2 AND status = 'running' "
-                "AND lease_expires_at > clock_timestamp() AND ($9::int IS NULL OR attempt = $9)",
+                "AND (lease_expires_at > clock_timestamp() OR $11::boolean) AND ($9::int IS NULL OR attempt = $9) "
+                                "AND ($10::uuid IS NULL OR claim_token = $10)",
         job_id, worker_id, status, error_code,
-        (error_message or None) and error_message[:1000], catalog_version_id, progress, stage, attempt)
+        (error_message or None) and error_message[:1000], catalog_version_id, progress, stage, attempt, claim_token,
+                allow_expired_failure)
     return result == "UPDATE 1"
 
 
-async def release(conn, job_id, worker_id: str) -> None:
+async def release(conn, job_id, worker_id: str, *, claim_token=None) -> None:
     """Graceful shutdown: hand the job back to the queue; its checkpoint is kept."""
     await db.execute(conn, "job_release",
         "UPDATE catalog_job SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL, updated_at = now() "
         "WHERE job_id = $1 AND lease_owner = $2 AND status = 'running' "
-                "AND lease_expires_at > clock_timestamp()", job_id, worker_id)
+                "AND lease_expires_at > clock_timestamp() AND ($3::uuid IS NULL OR claim_token = $3)",
+                        job_id, worker_id, claim_token)
 
 
 async def request_cancel(conn, job_id):
@@ -156,7 +175,9 @@ async def resume(conn, job_id):
 async def _resume(conn, job_id):
     return await db.fetchrow(conn, "job_resume",
         f"UPDATE catalog_job SET status = 'queued', cancel_requested = false, error_code = NULL, error_message = NULL, "
-        f"finished_at = NULL, attempt = 0, updated_at = now() WHERE job_id = $1 AND status IN ('failed', 'cancelled') "
+        f"finished_at = NULL, attempt = 0, stage = 'queued', progress = jsonb_build_object('totals', "
+        f"COALESCE(progress->'totals', '{{}}'::jsonb)), heartbeat_at = NULL, "
+        f"claim_token = gen_random_uuid(), updated_at = now() WHERE job_id = $1 AND status IN ('failed', 'cancelled') "
         f"RETURNING {JOB_COLUMNS}", job_id)
 
 

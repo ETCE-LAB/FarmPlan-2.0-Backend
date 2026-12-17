@@ -7,7 +7,7 @@ from farmplan_catalog.main import check_ready
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version,expected", [(None, False), ("1", False), ("3", True), ("4", False)])
+@pytest.mark.parametrize("version,expected", [(None, False), ("1", False), ("3", False), ("4", True), ("5", False)])
 async def test_readiness_requires_the_expected_schema(version, expected):
     conn = MagicMock()
     conn.fetchrow = AsyncMock(return_value={"schema_version": version, "seq": 1, "plants": 10, "gold_bytes": 100})

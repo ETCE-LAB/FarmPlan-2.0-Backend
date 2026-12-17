@@ -2,6 +2,99 @@
 
 This record complements, and does not replace, the mandatory commit trailers and pull-request disclosures in [CONTRIBUTING.md](../CONTRIBUTING.md). Record exact provider/model identifiers, affected files or sections, assistance type, and validation. Never guess missing historical model identities. Do not store private prompts, credentials, or personal data.
 
+## 2026-12-17 — Refresh Catalog test callers at RPC time
+
+- **AI-Assisted:** yes.
+- **AI-Model:** OpenAI GPT-6.1-Sol.
+- **Co-authored-by:** OpenAI GPT-6.1-Sol <openai-gpt-6.1-sol@contributors.invalid>.
+- **Scope:** Catalog `tests/test_grpc.py`, `test_security_regressions.py`, `test_identity_corrections.py`, `test_read_models.py`, `test_uploads.py`, `test_unit.py`, Catalog testing documentation and this entry. Preserved unrelated local changes.
+- **Assistance:** traced the supplied CI run's 22 authentication failures to caller contexts signed at collection time and expiring after 60 seconds plus 30 seconds leeway. Replaced static contexts with per-RPC factories, including caller loops and review helpers. Added deterministic 600-second clock-advance unit and real gRPC regressions proving old-token rejection, fresh-token acceptance and preserved roles. No production auth changes, longer token lifetime, skipped/disabled tests or CI bypasses.
+- **Validation:** targeted six-file run passed 171 tests; full `CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q --tb=short` passed 835 tests, no skips, three existing warnings plus pytest-asyncio configuration warning. Used the separate disposable PostGIS server. Whitespace and Compose configuration checks passed. Independent static review found no actionable issue. Exact commands are in [Catalog testing](catalog/testing.md#ci-caller-token-expiry-regression-2026-12-17).
+- **Boundaries:** no commits, pushes, deployments, operational data changes or production authentication weakening. Local Python 3.11 validation does not establish a successful Python 3.12 GitHub run; GitHub CLI returns HTTP 401, so remote revalidation remains pending. Full legacy parity and rebuilt-stack acceptance remain unverified.
+
+## 2026-12-17 — Prepare the Catalog integration commit for the upload branch
+
+- **AI-Assisted:** yes.
+- **AI-Model:** OpenAI GPT-6.1-Sol.
+- **Co-authored-by:** OpenAI GPT-6.1-Sol <openai-gpt-6.1-sol@contributors.invalid>.
+- **Scope:** assembled the Catalog progress/reporting, reference quarantine and licensing-policy changes described below into one integration contribution on `feat/catalog-dataset-uploads`, preserving the frontend team's upload commit. Unrelated local Bruno credentials, wishlist documentation and historical skill/Helm file deletions are excluded.
+- **Validation:** before commit, `CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q --tb=short` passed 829 tests with no skips, three existing warnings plus the existing pytest-asyncio configuration warning. Used the separate disposable test server, not operational data. GitHub CI and rebuilt-stack acceptance were not run.
+- **Remote status:** the requested fetch/push requires an unlocked SSH identity; the initial fetch waited for a passphrase and timed out, and a noninteractive retry failed with `Permission denied (publickey)`. No authentication secrets were requested, changed or committed. Push completion must be verified separately.
+
+## 2026-12-17 — Remove automatic Catalog licensing enforcement
+
+- **AI-Assisted:** yes.
+- **AI-Model:** OpenAI GPT-6.1-Sol.
+- **Co-authored-by:** OpenAI GPT-6.1-Sol <openai-gpt-6.1-sol@contributors.invalid>.
+- **Scope:** Catalog `pipeline.py` and `versioning.py`, licensing behavior regressions in `tests/test_pipeline_safety.py`, current-state architecture/roadmap and Catalog README, API, pipeline, operations, data-sources, review-follow-up, testing and ADR 0008 documentation. Preserved all other local work and historical report contracts.
+- **Assistance:** removed incoming whole-dataset exclusion and the preflight/final source/dataset redistribution gates at the user's explicit request. License, attribution and permission metadata are neither deleted nor rewritten; old exclusion reports remain readable. Authentication, moderation, quality/identity checks, transactional publication, dry-run isolation and fenced claims remain intact. Licensing verification is now an operator responsibility, not a Catalog enforcement mechanism; this change grants no redistribution rights.
+- **Validation:** used only the existing disposable PostGIS server at loopback `55439`. Initial targeted run: 144 passed, two stale expectations corrected; focused safety suite: 58 passed. First full run: 828 passed, one existing progress-snapshot throughput comparison failed. Complete rerun of `CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q --tb=short`: 829 passed, no skips, three existing warnings plus pytest-asyncio configuration warning. Progress code/tests were not changed or suppressed. Exact commands and the intermittent failure are recorded in [Catalog testing](catalog/testing.md#license-check-removal-validation-2026-12-17).
+- **Boundaries:** no commits, pushes, operational source/licence/database/job edits, service rebuild/restart, migration, dependency change or deployment. Rebuild updated Catalog service and worker before use; start a new import for previously successful excluded datasets rather than altering historical jobs. Human review, rebuilt-stack acceptance, real-source licensing evidence and legacy parity remain unverified.
+
+## 2026-12-17 — Exclude incoming datasets without redistribution permission
+
+- **AI-Assisted:** yes.
+- **AI-Model:** OpenAI GPT-6.1-Sol.
+- **Co-authored-by:** OpenAI GPT-6.1-Sol <openai-gpt-6.1-sol@contributors.invalid>.
+- **Scope:** Catalog `pipeline.py`, report conversion and admin issue classification in `convert.py`/`service.py`, additive Catalog protobuf fields, Gateway report mapping, and pipeline/gRPC/REST regressions. Updated Catalog pipeline/API/operations/testing documentation, architecture, roadmap and ADR 0008 supplement. Preserved all pre-existing local changes.
+- **Assistance:** implemented atomic whole-staged-dataset exclusion before Silver promotion when either the incoming source or dataset denies redistribution. Terminal success records warnings, excluded input/dataset counts and sanitized admin issues, zero committed inputs and no new publication; prior catalog data stays untouched. Existing historical/shared provenance guards, licensing flags, dry runs, private access, and final rechecks remain unchanged. No per-field provenance claim, destructive migration or dependency addition.
+- **Validation:** bindings regenerated using `.venv/bin/python scripts/generate_protos.py catalog/v1/catalog.proto`. Targeted database-backed safety/gRPC/Gateway run: 143 passed. After adding rollback/resume coverage, `CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q --tb=short`: 827 passed, no skips, three existing warnings plus the existing pytest-asyncio configuration warning. Used only the existing disposable PostGIS server `fp-license-failure-test-pg`. See [Catalog testing](catalog/testing.md#incoming-license-exclusion-validation-2026-12-17) for exact commands, coverage and earlier database-less checks. Independent static review found no new actionable defect.
+- **Boundaries:** no commits, pushes, service restart/rebuild, operational database/job mutation, licence override or deployment. Updated Catalog service, worker and Gateway must be rolled out before this behavior is available. If an entire source is denied, all incoming plants from it are excluded; no nonempty demo catalog is guaranteed. Frontend rendering, deployed-stack acceptance, human review, real licensing evidence and legacy parity remain outstanding.
+
+## 2026-12-17 — Integrate local import resilience with dataset uploads
+
+- **AI-Assisted:** yes.
+- **AI-Model:** OpenAI GPT-6.1-Sol.
+- **Co-authored-by:** OpenAI GPT-6.1-Sol <openai-gpt-6.1-sol@contributors.invalid>.
+- **Scope:** transferred the existing uncommitted changes from `develop` onto a local `feat/catalog-dataset-uploads` tracking the frontend team's remote branch. Resolved overlapping documentation in `docs/catalog/operations.md` and `docs/roadmap.md`, and retained both upload acceptance and import-report transport tests in Gateway `test_catalog.py`. Preserved all other local changes and the safety stash.
+- **Review:** checked the combined protobuf, Gateway routes, Catalog service and pipeline for upload-root handling, record skipping and final-report compatibility; no combination-specific semantic issue identified by static review.
+- **Validation:** `.venv/bin/python -m pytest -q services/catalog-service/tests services/api-gateway/tests/test_catalog.py`: 293 passed, 161 skipped. Full `.venv/bin/python -m pytest -q`: 637 passed, 181 skipped, three warnings plus the existing pytest-asyncio configuration warning. Database-dependent and integration skips remain unverified; this is not a satisfied full-test gate. `docker compose -f infra/compose.yaml config --quiet` passed. The initial whitespace check found an extra blank line at the end of the combined Gateway test file, which was removed.
+- **Boundaries:** no commit, push, deployment, operational database change or stash deletion. Human review and live database/full-stack acceptance remain outstanding.
+
+## 2026-12-17 — Bounded partial-import success reporting
+
+- **AI-Assisted:** yes.
+- **AI-Model:** OpenAI GPT-6.1-Sol.
+- **Co-authored-by:** OpenAI GPT-6.1-Sol <openai-gpt-6.1-sol@contributors.invalid>.
+- **Scope:** Catalog protobuf contract, Catalog `convert.py` and additive report/issue-list handlers in `service.py`, Gateway Catalog routes, appended regressions in Catalog `test_grpc.py`/`test_pipeline_safety.py` and Gateway `test_catalog.py`, `docs/catalog/{api,pipeline,testing}.md`, the bounded roadmap entry and this provenance entry. Existing pipeline/jobs/progress/migration/license changes and unrelated user work were preserved.
+- **Assistance:** inspected the existing persistent issue table and CLI failure reader before adding reports; reused phase totals and issue rows, existing signed keyset tokens and admin authorization. Kept `succeeded` plus `hasWarnings`, separated record errors/value rejection/reference review, preparation/committed inputs/publication, and explicit dry-run/uncompleted reference-review semantics. Exposed fixed sanitized guidance rather than stored source-bearing messages. No threshold, license, identity, transaction, schema, source JSON or dependency changes. Generated ignored bindings only through `scripts/generate_protos.py` and existing test generators.
+- **Validation:** exact generator, targeted and full commands are in [Catalog testing](catalog/testing.md#partial-import-reporting-validation-2026-12-17). Targeted 131 passed; full 750 passed, no skips, three existing warnings plus pytest-asyncio configuration warning. Used existing disposable PostGIS `fp-license-failure-test-pg` at loopback `55439`, never operational database tables. Initial test-only license-code mismatch was corrected to existing behavior. Compose configuration, shell syntax and whitespace/local-document-link checks are recorded in the task report.
+- **Boundaries/gaps:** no branches, commits, pushes, operational source/license/job edits, service stop/restart, deployment or paid API calls. The branch remains `develop`; review/commit workflow still requires a separately authorized feature branch. Supplied real-export counts were not independently audited. No frontend workspace changes; human review, Bruno CLI, GitHub CI, rebuilt-stack acceptance, licensing evidence, large-export performance and legacy parity remain open. This report does not authorize publishing unlicensed data.
+
+## 2026-12-17 — License fail-fast and rollback-safe terminal errors
+
+- **AI-Assisted:** yes.
+- **AI-Model:** OpenAI GPT-6.1-Sol.
+- **Co-authored-by:** OpenAI GPT-6.1-Sol <openai-gpt-6.1-sol@contributors.invalid>.
+- **Scope:** Catalog `jobs.py`, `pipeline.py`, `tests/test_pipeline_safety.py`, `docs/catalog/pipeline.md`, `docs/catalog/operations.md`, and this entry; preserved existing progress/quarantine and unrelated changes.
+- **Assistance:** added pre-promotion incoming/existing provenance license checks while retaining the final publication guard and dry runs; exact-claim atomic terminal-error persistence after rolled-back lease renewal; real PostgreSQL regression tests including blocked concurrent takeover. No contract, migration or dependency changes.
+- **Validation:** disposable PostGIS 16 container `fp-license-failure-test-pg`, loopback port `55439`, never the operational database. Initial targeted collection caught and corrected an indentation error. `CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q services/catalog-service/tests/test_pipeline_safety.py services/catalog-service/tests/test_publication_progress.py --tb=short`: 55 passed. After additional takeover/argument tests, full `.venv/bin/python -m pytest -q --tb=short` with the same test URL: 745 passed, no skips, three existing warnings plus pytest-asyncio configuration warning.
+- **Authorized operations:** bounded Compose worker stop required termination (exit 137), supported CLI cancellation and one-shot recovery completed the affected job as cancelled, attempt 3, with no catalog version; one-shot exited and normal worker remains stopped. No operational source/license edits, ad hoc SQL overrides, volume deletion, service rebuild or deployment.
+- **Boundaries:** no branch, commit or push; working branch remains `develop`. Human review, rebuilt-stack acceptance, GitHub CI, large-export performance and full legacy parity remain unverified. The fix is not deployed; restarting the existing image does not install it.
+
+## 2026-12-17 — Independently visible atomic-publication progress
+
+- **AI-Assisted:** yes.
+- **AI-Model:** OpenAI GPT-6.1-Sol, reported by this coding-agent environment.
+- **Co-authored-by:** OpenAI GPT-6.1-Sol <openai-gpt-6.1-sol@contributors.invalid>.
+- **Scope:** Catalog `pipeline.py`, `jobs.py`, `service.py`, `cli.py`, `health.py`; additive migration `004_publication_progress.sql`; new `test_publication_progress.py` and updated readiness/health tests; `docs/catalog/{pipeline,database,api,operations,testing}.md`, `docs/architecture.md`, `docs/roadmap.md`, the ADR 0008 supplement, and this entry. Existing upstream-reference quarantine implementation/tests/documentation and unrelated user changes were preserved.
+- **Assistance:** implemented claim-token-scoped operational observations on a separate bounded connection, batch-based processed counters, periodic liveness heartbeat, snapshot-consistent status/list overlays and immediate resume reset. Preserved the catalog/job-row fence, cancellation ordering, authoritative lease expiry, atomic Silver/Gold/dataset/outbox/success and committed-only written counters. Added token fencing against reused worker/attempt identities. No new dependency, protobuf field, licensing override, destructive migration or operational job change.
+- **Validation:** used only the separately created disposable PostGIS 16 container `fp-promotion-progress-test-pg` on loopback port `55439`, with existing `.venv` dependencies. Targeted command: `CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q services/catalog-service/tests/test_publication_progress.py services/catalog-service/tests/test_pipeline_safety.py services/catalog-service/tests/test_readiness.py services/catalog-service/tests/test_catalog_health.py --tb=short` — **89 passed**. Full command: `CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q --tb=short` — **735 passed, no skips, 3 existing warnings**, plus the existing pytest-asyncio configuration warning. Initial development checks caught and corrected an insertion indentation error and the health migration test's hard-coded previous final index; these were not waived. `docker compose -f infra/compose.yaml config --quiet`, `sh -n scripts/init_catalog_db.sh scripts/run_sql_migrations.sh`, and `git --no-pager diff --check` passed.
+- **Acceptance evidence:** real second connections observe phases, completed-batch counts and refreshed heartbeat during paused Silver/Gold transactions, while all shared domain/outbox rows remain invisible. Releasing the transaction proves atomic success or rollback on failure/cancellation/lease expiry. Tests also cover same-worker attempt-number reuse, stale finish/release, progress failure rollback and a size-one worker pool. Migrations run twice through existing disposable-database fixtures.
+- **Boundaries/gaps:** active operational import, Compose services, source files and operational database were not changed/restarted/rebuilt/resumed. No branch, commit, push or deployment. Rollout requires separately scheduled migration/code deployment and one extra reporting connection per publishing worker. Observation cleanup, native large-export timing, Bruno CLI, GitHub CI, rebuilt-stack acceptance and full legacy parity remain unverified. A heartbeat establishes reporter liveness, not SQL advancement or lease authority; version-building totals are unknown, not invented percentages.
+- **Human review:** pending, including operational progress semantics and rollout scheduling.
+
+## 2026-12-17 — Bounded Trefle upstream-reference quarantine
+
+- **AI-Assisted:** yes.
+- **AI-Model:** OpenAI GPT-6.1-Sol, reported by this coding-agent environment.
+- **Co-authored-by:** OpenAI GPT-6.1-Sol <openai-gpt-6.1-sol@contributors.invalid>.
+- **Scope:** `services/catalog-service/src/farmplan_catalog/pipeline.py`, `services/catalog-service/tests/test_pipeline_safety.py`, `docs/catalog/pipeline.md`, `docs/roadmap.md`, and this provenance entry.
+- **Assistance:** inspected staged/Silver identity handling and implemented publication-transaction quarantine of conflicting allowlisted Trefle upstream pairs using explicit `quarantined:<type>` evidence and nonfatal per-record review markers. Preserved native-ID collision guards, original metadata, Bronze, sticky quarantine and fail-closed historical reconciliation. No contract generation changes, migration, plant deletion or identity merge.
+- **Validation:** initial targeted collection failed because declared Catalog dependencies `prometheus_client`/`ijson` were absent; installed the existing `services/catalog-service/requirements-dev.txt` into the ignored `.venv` using `python3 -m pip --python .venv/bin/python install -r services/catalog-service/requirements-dev.txt`. An initial regression assertion used an unnormalized hybrid canonical key; corrected it to assert exact scientific names. Final targeted command: `CATALOG_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55439/postgres .venv/bin/python -m pytest -q services/catalog-service/tests/test_pipeline_safety.py --tb=short` — **38 passed**. Full command with the same test-only URL: `.venv/bin/python -m pytest -q --tb=short` — **721 passed, no skips, 3 existing warnings**, plus the existing pytest-asyncio configuration warning. Both used only the separately created disposable PostgreSQL container `fp-reference-quarantine-test-pg`, never the operational Compose database. Compose configuration, shell syntax and whitespace checks passed: `docker compose -f infra/compose.yaml config --quiet`, `sh -n scripts/init_catalog_db.sh scripts/run_sql_migrations.sh`, `git --no-pager diff --check`.
+- **Boundaries/gaps:** no operational import, failed-job resume, service rebuild, deployment, source-export modification, licensing override, branch, commit or push. User changes (historical skill/Helm README deletions, local Bruno environment and untracked wishlist) were preserved. GitHub CI, Bruno CLI, full-stack rebuilt acceptance, large-export performance and full legacy parity were not run. No claim that the failed operational job is repaired or the export can be published without licence approval.
+- **Human review:** pending, including the reference namespace compatibility policy and operational reconciliation decisions.
+
 ## 2026-11-05 — Agent documentation and contribution policy
 
 - **AI-assisted:** yes.
@@ -224,6 +317,22 @@ This record complements, and does not replace, the mandatory commit trailers and
   - `docker compose -f infra/compose.yaml config --quiet` passed.
   - An isolated live Compose run against coords.zone passed, using 2 provider lookups.
 - **Gaps:** GitHub CI has not run. LEG-09/LEG-10 GeoTIFF parity is not provided.
+- **Human review:** pending.
+
+## 2026-12-17 — Catalog dataset uploads for the GUI import
+
+- **Model:** Anthropic Claude Opus 5.5
+- **Scope:**
+  - Contract: `ListDataSources` and client-streaming `UploadDatasetFile` in `catalog/v1/catalog.proto` (additive).
+  - Catalog: `uploads.py`, upload configuration in `config.py`, `uploads/` path resolution in `pipeline.py`, `ResourceExhausted` in `errors.py`, both RPCs in `service.py`, and `tests/test_uploads.py`.
+  - Gateway: `GET /catalog/data-sources` and streamed `PUT /catalog/uploads` in `routes/v1/catalog.py`, new tests and the live end-to-end upload test in `tests/test_catalog.py`.
+  - Configuration: `catalog_uploads` volume and upload variables in Compose, `.env.example` and the Catalog Dockerfile.
+  - Documentation: ADR 0012, Catalog API, pipeline and operations, two Bruno requests.
+- **Assistance:** analysed the catalog editor design (`Import data`, `Data sources`, `Import history`), designed the Catalog-owned upload boundary and implemented and tested it.
+- **Validation:**
+  - `python -m pytest -q` (repository root, Python 3.12 venv, disposable PostGIS 16 for Catalog/Farm/Analysis) passed 783 tests with no skips.
+  - `docker compose -f infra/compose.yaml config --quiet` passed; `git diff --check` passed.
+- **Gaps:** GitHub CI has not run. No live Compose run with a real ~1 GB Trefle upload; Bruno requests not executed. Upload retention/cleanup is not implemented.
 - **Human review:** pending.
 
 For commits containing Claude Opus 5.5 assistance, use `AI-Assisted: yes`, `AI-Model: Anthropic Claude Opus 5.5`, and `Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>`.

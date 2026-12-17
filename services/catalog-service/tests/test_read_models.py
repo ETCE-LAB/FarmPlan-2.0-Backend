@@ -1,5 +1,6 @@
 """Published Catalog read models through the production gRPC service and PostgreSQL."""
 import json
+from functools import partial
 import uuid
 from decimal import Decimal
 
@@ -24,9 +25,9 @@ def test_read_models_are_wired_into_the_production_service():
     assert issubclass(CatalogService, CatalogReadMixin)
 
 
-ANONYMOUS = metadata("anonymous", account_type="anonymous", role="anonymous")
-ALICE = metadata(ALICE_ID)
-GUEST = metadata(support.GUEST_ID, account_type="guest", role="guest")
+ANONYMOUS = partial(metadata, "anonymous", account_type="anonymous", role="anonymous")
+ALICE = partial(metadata, ALICE_ID)
+GUEST = partial(metadata, support.GUEST_ID, account_type="guest", role="guest")
 
 
 def test_facet_sql_accepts_only_registry_identifiers():
@@ -137,14 +138,14 @@ async def test_all_new_rpcs_require_signed_context_and_accept_public_readers(env
         await _expect(grpc.StatusCode.UNAUTHENTICATED,
                       method(request, metadata=(("x-farmplan-caller", "v1.e30.invalid"),)))
         for caller in (ANONYMOUS, ALICE, GUEST):
-            result = await method(request, metadata=caller)
+            result = await method(request, metadata=caller())
             assert result.catalog_version == env["first"]
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_overview_has_deterministic_bounded_summaries_and_known_only_means(env):
     result = await env["stub"].GetCatalogOverview(pb.GetCatalogOverviewRequest(catalog_version=env["first"]),
-                                                metadata=ANONYMOUS)
+                                                metadata=ANONYMOUS())
     assert result.plant_count == 20 and result.stratum_count == 1 and result.hardiness_zone_count == 0
     assert result.mean_height_cm == 9.51 and result.height_known_count == 20  # 9.505 rounds half away from zero
     assert result.mean_calories_per_kg == 54.17 and result.calories_known_count == 12
@@ -164,11 +165,11 @@ async def test_overview_has_deterministic_bounded_summaries_and_known_only_means
 @pytest.mark.asyncio(loop_scope="session")
 async def test_empty_published_overview_and_completeness_do_not_invent_zero_measurements(env):
     overview = await env["stub"].GetCatalogOverview(pb.GetCatalogOverviewRequest(catalog_version=env["empty"]),
-                                                  metadata=ANONYMOUS)
+                                                  metadata=ANONYMOUS())
     assert overview.plant_count == 0 and not overview.first_plants and not overview.top_calorie_plants
     assert not overview.HasField("mean_height_cm") and not overview.HasField("mean_calories_per_kg")
     complete = await env["stub"].GetCatalogCompleteness(pb.GetCatalogCompletenessRequest(catalog_version=env["empty"]),
-                                                      metadata=ANONYMOUS)
+                                                      metadata=ANONYMOUS())
     assert len(complete.properties) == len(properties.PROPERTIES)
     assert all(p.known_count == p.unknown_count == 0 for p in complete.properties)
     assert all(g.usable_count == g.incomplete_count == 0 for g in complete.planning_groups)
@@ -177,7 +178,7 @@ async def test_empty_published_overview_and_completeness_do_not_invent_zero_meas
 @pytest.mark.asyncio(loop_scope="session")
 async def test_completeness_includes_every_property_and_explicit_data_only_groups(env):
     result = await env["stub"].GetCatalogCompleteness(pb.GetCatalogCompletenessRequest(catalog_version=env["first"]),
-                                                    metadata=ALICE)
+                                                    metadata=ALICE())
     counts = {p.code: (p.known_count, p.unknown_count) for p in result.properties}
     assert list(counts) == list(properties.PROPERTIES)
     assert result.plant_count == 20
@@ -195,26 +196,26 @@ async def test_completeness_includes_every_property_and_explicit_data_only_group
 async def test_options_are_dataset_wide_sorted_paged_and_count_distinct_plants(env):
     stub = env["stub"]
     request = pb.GetCatalogFilterOptionsRequest(catalog_version=env["first"], facet="family", page_size=1)
-    first = await stub.GetCatalogFilterOptions(request, metadata=ANONYMOUS)
+    first = await stub.GetCatalogFilterOptions(request, metadata=ANONYMOUS())
     assert [(o.value, o.plant_count) for o in first.options] == [("FamilyA", 10)] and first.has_more
     request.page_token = first.next_page_token
-    second = await stub.GetCatalogFilterOptions(request, metadata=ANONYMOUS)
+    second = await stub.GetCatalogFilterOptions(request, metadata=ANONYMOUS())
     assert [(o.value, o.plant_count) for o in second.options] == [("FamilyB", 10)] and not second.has_more
     for facet, expected in (("edible", [("false", 20)]), ("stratum", [("canopy", 10)]),
                             ("source", [("fixture", 20)]), ("hardiness_zone", [])):
         result = await stub.GetCatalogFilterOptions(pb.GetCatalogFilterOptionsRequest(
-            catalog_version=env["first"], facet=facet), metadata=ANONYMOUS)
+            catalog_version=env["first"], facet=facet), metadata=ANONYMOUS())
         assert [(o.value, o.plant_count) for o in result.options] == expected
-    await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogFilterOptions(request, metadata=ALICE))
+    await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogFilterOptions(request, metadata=ALICE()))
     request.facet = "genus"
-    await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogFilterOptions(request, metadata=ANONYMOUS))
+    await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogFilterOptions(request, metadata=ANONYMOUS()))
     request.facet, request.catalog_version = "family", env["second"]
-    await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogFilterOptions(request, metadata=ANONYMOUS))
+    await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogFilterOptions(request, metadata=ANONYMOUS()))
     request.page_token = "tampered"
-    await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogFilterOptions(request, metadata=ANONYMOUS))
+    await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogFilterOptions(request, metadata=ANONYMOUS()))
     for facet, size in (("family;DROP TABLE plant", 1), ("avg_height_cm", 1), ("family", 201), ("family", -1)):
         await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogFilterOptions(
-            pb.GetCatalogFilterOptionsRequest(facet=facet, page_size=size), metadata=ANONYMOUS))
+            pb.GetCatalogFilterOptionsRequest(facet=facet, page_size=size), metadata=ANONYMOUS()))
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -224,7 +225,7 @@ async def test_external_id_ambiguity_is_a_list_with_pinned_keyset_pages(env):
                                                 catalog_version=env["first"], page_size=7, view=pb.PLANT_VIEW_FULL)
     seen = []
     while True:
-        result = await stub.LookupPlantsByExternalId(request, metadata=ANONYMOUS)
+        result = await stub.LookupPlantsByExternalId(request, metadata=ANONYMOUS())
         assert result.total_count == 20 and result.catalog_version == env["first"]
         assert all(not p.has_private_overlay and p.references for p in result.plants)
         seen += [p.id for p in result.plants]
@@ -234,13 +235,13 @@ async def test_external_id_ambiguity_is_a_list_with_pinned_keyset_pages(env):
     assert seen == [str(uuid.UUID(int=i)) for i in range(1, 21)]
     request.page_token = ""
     request.page_size = 1
-    first = await stub.LookupPlantsByExternalId(request, metadata=ANONYMOUS)
+    first = await stub.LookupPlantsByExternalId(request, metadata=ANONYMOUS())
     request.page_token = first.next_page_token
-    await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.LookupPlantsByExternalId(request, metadata=ALICE))
+    await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.LookupPlantsByExternalId(request, metadata=ALICE()))
     request.external_id = "other"
-    await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.LookupPlantsByExternalId(request, metadata=ANONYMOUS))
+    await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.LookupPlantsByExternalId(request, metadata=ANONYMOUS()))
     request.external_id, request.page_token, request.catalog_version = "shared.*_%", first.next_page_token, env["second"]
-    await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.LookupPlantsByExternalId(request, metadata=ANONYMOUS))
+    await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.LookupPlantsByExternalId(request, metadata=ANONYMOUS()))
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -249,11 +250,11 @@ async def test_lookup_matches_one_exact_reference_not_regex_or_cross_reference_t
     for source, kind, value in (("fixture", "species", "shared"), ("fixture", "species", "SHARED.*_%"),
                                 ("fixture", "species", "cross-triple"), ("secret", "species", "unpublished")):
         result = await stub.LookupPlantsByExternalId(pb.LookupPlantsByExternalIdRequest(
-            source=source, id_type=kind, external_id=value, catalog_version=env["first"]), metadata=ANONYMOUS)
+            source=source, id_type=kind, external_id=value, catalog_version=env["first"]), metadata=ANONYMOUS())
         assert result.total_count == 0 and not result.plants
     for source, kind, value in (("", "species", "x"), ("fixture", "", "x"), ("fixture", "species", " ")):
         await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.LookupPlantsByExternalId(
-            pb.LookupPlantsByExternalIdRequest(source=source, id_type=kind, external_id=value), metadata=ANONYMOUS))
+            pb.LookupPlantsByExternalIdRequest(source=source, id_type=kind, external_id=value), metadata=ANONYMOUS()))
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -262,12 +263,12 @@ async def test_version_resolution_is_published_only_for_every_read_model(env):
                                 ("v999999", grpc.StatusCode.NOT_FOUND), (env["failed"], grpc.StatusCode.NOT_FOUND),
                                 ("v5", grpc.StatusCode.NOT_FOUND), ("v6", grpc.StatusCode.NOT_FOUND)):
         for name, request in _requests(bad_version):
-            await _expect(status, getattr(env["stub"], name)(request, metadata=ANONYMOUS))
+            await _expect(status, getattr(env["stub"], name)(request, metadata=ANONYMOUS()))
     for version in (env["first"], env["first"][1:], env["first_id"]):
         overview = await env["stub"].GetCatalogOverview(pb.GetCatalogOverviewRequest(catalog_version=version),
-                                                      metadata=ANONYMOUS)
+                                                      metadata=ANONYMOUS())
         assert overview.catalog_version == env["first"] and overview.plant_count == 20
-    latest = await env["stub"].GetCatalogOverview(pb.GetCatalogOverviewRequest(), metadata=ANONYMOUS)
+    latest = await env["stub"].GetCatalogOverview(pb.GetCatalogOverviewRequest(), metadata=ANONYMOUS())
     assert latest.catalog_version == env["second"] and latest.plant_count == 19 and latest.mean_height_cm == 9
     # The live head has height 9999 and an unpublished reference, but Gold still has 0.
     assert latest.first_plants[0].avg_height_cm == 0
@@ -332,7 +333,7 @@ async def test_diff_is_bounded_deterministic_and_counts_provenance_only_changes(
     request = pb.GetCatalogVersionDiffRequest(from_version="v1", to_version="v2", page_size=2)
     entries = []
     while True:
-        result = await stub.GetCatalogVersionDiff(request, metadata=ANONYMOUS)
+        result = await stub.GetCatalogVersionDiff(request, metadata=ANONYMOUS())
         assert result.from_version.id == str(diff_env["before"]["catalog_version_id"])
         assert result.to_version.id == str(diff_env["after"]["catalog_version_id"])
         assert result.from_version.label == "v1" and result.to_version.label == "v2"
@@ -366,20 +367,20 @@ async def test_diff_is_bounded_deterministic_and_counts_provenance_only_changes(
 async def test_diff_tokens_bind_both_version_uuids_and_caller_scope(diff_env):
     stub = diff_env["stub"]
     first = await stub.GetCatalogVersionDiff(pb.GetCatalogVersionDiffRequest(
-        from_version="v1", to_version="v2", page_size=1), metadata=ANONYMOUS)
+        from_version="v1", to_version="v2", page_size=1), metadata=ANONYMOUS())
     for from_version, to_version in (("v2", "v2"), ("v1", "v1"), ("v2", "v1")):
         error = await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogVersionDiff(
             pb.GetCatalogVersionDiffRequest(from_version=from_version, to_version=to_version,
-                                           page_token=first.next_page_token), metadata=ANONYMOUS))
+                                           page_token=first.next_page_token), metadata=ANONYMOUS()))
         assert error["reason"] == "invalid_page_token"
     by_ids = pb.GetCatalogVersionDiffRequest(from_version=first.from_version.id, to_version=first.to_version.id,
                                            page_token=first.next_page_token, page_size=1)
-    second = await stub.GetCatalogVersionDiff(by_ids, metadata=ANONYMOUS)
+    second = await stub.GetCatalogVersionDiff(by_ids, metadata=ANONYMOUS())
     assert second.entries[0].plant_id == str(uuid.UUID(int=2))
-    error = await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogVersionDiff(by_ids, metadata=ALICE))
+    error = await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogVersionDiff(by_ids, metadata=ALICE()))
     assert error["reason"] == "invalid_page_token"
     by_ids.page_token = "tampered"
-    error = await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogVersionDiff(by_ids, metadata=ANONYMOUS))
+    error = await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogVersionDiff(by_ids, metadata=ANONYMOUS()))
     assert error["reason"] == "invalid_page_token"
 
 
@@ -389,7 +390,7 @@ async def test_diff_requires_signed_reader_and_valid_published_versions(diff_env
     request = pb.GetCatalogVersionDiffRequest(from_version="v1", to_version="v2")
     await _expect(grpc.StatusCode.UNAUTHENTICATED, stub.GetCatalogVersionDiff(request))
     for caller in (ANONYMOUS, ALICE, GUEST):
-        result = await stub.GetCatalogVersionDiff(request, metadata=caller)
+        result = await stub.GetCatalogVersionDiff(request, metadata=caller())
         assert result.changed_count == 6
     for path in ("from_version", "to_version"):
         for value, code in (("", grpc.StatusCode.INVALID_ARGUMENT), ("invalid", grpc.StatusCode.INVALID_ARGUMENT),
@@ -397,21 +398,21 @@ async def test_diff_requires_signed_reader_and_valid_published_versions(diff_env
                             ("v4", grpc.StatusCode.NOT_FOUND), ("v5", grpc.StatusCode.NOT_FOUND)):
             invalid = pb.GetCatalogVersionDiffRequest(from_version="v1", to_version="v2")
             setattr(invalid, path, value)
-            await _expect(code, stub.GetCatalogVersionDiff(invalid, metadata=ANONYMOUS))
+            await _expect(code, stub.GetCatalogVersionDiff(invalid, metadata=ANONYMOUS()))
     for size in (-1, 201):
         request.page_size = size
-        await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogVersionDiff(request, metadata=ANONYMOUS))
+        await _expect(grpc.StatusCode.INVALID_ARGUMENT, stub.GetCatalogVersionDiff(request, metadata=ANONYMOUS()))
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_diff_handles_reverse_and_identical_versions(diff_env):
     stub = diff_env["stub"]
     same = await stub.GetCatalogVersionDiff(pb.GetCatalogVersionDiffRequest(from_version="v1", to_version="1"),
-                                            metadata=ANONYMOUS)
+                                            metadata=ANONYMOUS())
     assert not same.entries and not same.has_more
     assert same.added_count == same.removed_count == same.changed_count == same.provenance_only_count == 0
     reverse = await stub.GetCatalogVersionDiff(pb.GetCatalogVersionDiffRequest(from_version="latest", to_version="v1"),
-                                               metadata=ANONYMOUS)
+                                               metadata=ANONYMOUS())
     by_id = {uuid.UUID(entry.plant_id).int: entry for entry in reverse.entries}
     assert reverse.from_version.label == "v2" and reverse.changed_count == 6 and reverse.provenance_only_count == 3
     assert by_id[6].change_type == "added" and by_id[9].change_type == "removed"

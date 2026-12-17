@@ -4,14 +4,15 @@ from catalog.v1 import catalog_pb2
 from farmplan_observability import CheckResult, DiagnosticHealth
 
 SERVICE_NAME = catalog_pb2.DESCRIPTOR.services_by_name["CatalogService"].full_name
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 PROBE_TIMEOUT = 0.3
 SCHEMA_QUERIES = (
     "SELECT source_id, code, redistribution_allowed FROM data_source LIMIT 0",
     "SELECT property_code, category, value_type FROM plant_property LIMIT 0",
     "SELECT dataset_id, source_id, files, redistribution_allowed FROM dataset LIMIT 0",
     "SELECT raw_record_id, dataset_id, payload, job_id FROM raw_record LIMIT 0",
-    "SELECT job_id, status, checkpoint, lease_owner, lease_expires_at FROM catalog_job LIMIT 0",
+    "SELECT job_id, status, checkpoint, lease_owner, lease_expires_at, claim_token FROM catalog_job LIMIT 0",
+        "SELECT job_id, claim_token, stage, progress, heartbeat_at FROM catalog_job_progress LIMIT 0",
     "SELECT failure_id, job_id, reason_code FROM catalog_job_failure LIMIT 0",
     "SELECT taxon_id, rank, name FROM taxon LIMIT 0",
     "SELECT plant_id, scientific_name, profile FROM plant LIMIT 0",

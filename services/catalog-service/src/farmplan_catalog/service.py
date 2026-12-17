@@ -19,10 +19,11 @@ import asyncpg
 import grpc
 from catalog.v1 import catalog_pb2, catalog_pb2_grpc
 
-from . import auth, convert, datasets, db, jobs, properties, queries, resolver, versioning, writes
+from . import auth, convert, datasets, db, jobs, properties, queries, resolver, uploads, versioning, writes
+from .adapters import ADAPTERS
 from .resolution import canonical_json
 from .read_models import CatalogReadMixin
-from .errors import CatalogError, FailedPrecondition, InvalidArgument, NotFound, PermissionDeniedError
+from .errors import CatalogError, FailedPrecondition, InvalidArgument, NotFound, PermissionDeniedError, ResourceExhausted
 from .observability import GRPC_LATENCY, GRPC_REQUESTS, SEARCH_LATENCY, Timer, log
 from .tokens import InvalidPageToken, PageTokenCodec
 from .synchronization import lock_catalog
@@ -64,6 +65,7 @@ class CatalogService(CatalogReadMixin, catalog_pb2_grpc.CatalogServiceServicer):
         self.pool = pool
         self.settings = settings
         self.tokens = PageTokenCodec(settings.page_token_secret, settings.page_token_ttl_seconds)
+        self._active_uploads = 0
 
     # ----- infrastructure -----
 
@@ -607,7 +609,12 @@ class CatalogService(CatalogReadMixin, catalog_pb2_grpc.CatalogServiceServicer):
         if row["catalog_version_id"] is not None:
             label = await db.fetchval(conn, "version_label",
                 "SELECT label FROM catalog_version WHERE catalog_version_id = $1", row["catalog_version_id"]) or ""
-        return convert.job(row, label)
+        counts = await db.fetch(conn, "job_issue_counts",
+            "SELECT CASE WHEN stage = 'reference_review' THEN 'reference_review' "
+            "WHEN stage = 'license_exclusion' THEN 'license_exclusion' "
+            "WHEN starts_with(reason_code, 'value_') THEN 'value_rejection' ELSE 'record_error' END AS category, "
+            "count(*) AS count FROM catalog_job_failure WHERE job_id = $1 GROUP BY 1", row["job_id"])
+        return convert.job(row, label, {r["category"]: r["count"] for r in counts})
 
     async def StartDatasetImport(self, request, context):
         return await self._rpc("StartDatasetImport", context, self._start_import, request)
@@ -635,6 +642,36 @@ class CatalogService(CatalogReadMixin, catalog_pb2_grpc.CatalogServiceServicer):
                 raise NotFound("job not found")
             return await self._job_message(conn, row)
 
+    async def ListJobFailures(self, request, context):
+        return await self._rpc("ListJobFailures", context, self._list_job_failures, request)
+
+    async def _list_job_failures(self, request, caller):
+        auth.require_admin(caller)
+        job_id = queries.parse_uuid(request.job_id, "job_id")
+        size = self._page_size(request.page_size)
+        binding = {"job": str(job_id)}
+        after = self._decode(request.page_token, "job_failures", binding)
+        async with self._read() as conn:
+            await jobs.get(conn, job_id)
+            rows = await db.fetch(conn, "job_failures_page",
+                "SELECT failure_id, stage, external_id, reason_code FROM catalog_job_failure "
+                "WHERE job_id = $1 AND failure_id > $2 ORDER BY failure_id LIMIT $3",
+                job_id, int(after[0]) if after else 0, size + 1)
+        page, more = rows[:size], len(rows) > size
+        # Stored legacy messages may contain source values. Public diagnostics expose
+        # only fixed category guidance, identifiers and machine-readable reason codes.
+        messages = {"license_exclusion": "Dataset excluded: redistribution is not allowed; no shared catalog writes or publication.",
+                    "record_error": "Record skipped; inspect the original Bronze record for correction.",
+                    "value_rejection": "Invalid value omitted; the remaining record can still be imported.",
+                    "reference_review": "Reference retained in quarantine; human review required, not an identity key."}
+        response = catalog_pb2.ListJobFailuresResponse(has_more=more, failures=[
+            catalog_pb2.JobFailure(id=r["failure_id"], stage=r["stage"], external_id=r["external_id"] or "",
+                reason=r["reason_code"], category=convert.failure_category(r["stage"], r["reason_code"]),
+                message=messages[convert.failure_category(r["stage"], r["reason_code"])]) for r in page])
+        if more:
+            response.next_page_token = self.tokens.encode("job_failures", binding, [page[-1]["failure_id"]])
+        return response
+
     async def GetImportStatus(self, request, context):
         return await self._rpc("GetImportStatus", context, self._get_job, request, ("import", "reprocess"))
 
@@ -659,7 +696,7 @@ class CatalogService(CatalogReadMixin, catalog_pb2_grpc.CatalogServiceServicer):
         after = self._decode(request.page_token, "jobs", binding)
         async with self._read() as conn:
             rows = await db.fetch(conn, "job_list",
-                f"SELECT {jobs.JOB_COLUMNS} FROM catalog_job WHERE kind = ANY($1::text[]) "
+                f"SELECT {jobs.READ_COLUMNS} FROM catalog_job WHERE kind = ANY($1::text[]) "
                 "AND ($2::uuid IS NULL OR dataset_id = $2) AND (cardinality($3::text[]) = 0 OR status = ANY($3::text[])) "
                 "AND ($4::timestamptz IS NULL OR (created_at, job_id) < ($4, $5::uuid)) "
                 "ORDER BY created_at DESC, job_id DESC LIMIT $6",
@@ -696,6 +733,86 @@ class CatalogService(CatalogReadMixin, catalog_pb2_grpc.CatalogServiceServicer):
             row = await jobs.enqueue(conn, "reindex", None, {"mode": mode, "skip_publish": request.skip_publish},
                                      requested_by=caller.user_id)
             return await self._job_message(conn, row)
+
+    # ----- import setup and uploads -----
+
+    async def ListDataSources(self, request, context):
+        return await self._rpc("ListDataSources", context, self._list_data_sources, request)
+
+    async def _list_data_sources(self, request, caller):
+        auth.require_admin(caller)
+        async with self._read() as conn:
+            rows = await db.fetch(conn, "data_source_summary",
+                "SELECT s.code, s.name, s.kind, s.priority, s.license, s.license_url, s.attribution, s.homepage_url, "
+                "s.redistribution_allowed, (SELECT count(*) FROM dataset d WHERE d.source_id = s.source_id) AS dataset_count, "
+                "l.dataset_id AS latest_dataset_id, l.status AS latest_status, l.registered_at AS latest_registered_at "
+                "FROM data_source s LEFT JOIN LATERAL (SELECT d.dataset_id, d.status, d.registered_at FROM dataset d "
+                "WHERE d.source_id = s.source_id ORDER BY d.registered_at DESC, d.dataset_id DESC LIMIT 1) l ON true "
+                "ORDER BY s.priority DESC, s.code")
+        return catalog_pb2.ListDataSourcesResponse(
+            sources=[catalog_pb2.DataSourceSummary(
+                source=_data_source(r), dataset_count=r["dataset_count"],
+                latest_dataset_id=str(r["latest_dataset_id"] or ""), latest_dataset_status=r["latest_status"] or "",
+                latest_registered_at=convert.ts(r["latest_registered_at"])) for r in rows],
+            adapters=[catalog_pb2.DatasetAdapterInfo(name=name, roles=list(adapter.roles),
+                                                     file_format=uploads.ADAPTER_FORMATS.get(name, ""))
+                      for name, adapter in sorted(ADAPTERS.items())])
+
+    async def UploadDatasetFile(self, request_iterator, context):
+        remaining = context.time_remaining()
+        limit = self.settings.upload_timeout_seconds
+        timeout = limit if remaining is None else max(0.01, min(remaining, limit))
+        return await self._rpc("UploadDatasetFile", context, self._upload_dataset_file, request_iterator,
+                               timeout=timeout)
+
+    async def _upload_dataset_file(self, request_iterator, caller):
+        auth.require_admin(caller)
+        if self.settings.upload_root is None:
+            raise FailedPrecondition("dataset uploads are not configured", reason="uploads_disabled")
+        if self._active_uploads >= self.settings.upload_max_concurrent:
+            raise ResourceExhausted("too many concurrent uploads; retry later", reason="upload_busy")
+        self._active_uploads += 1
+        writer = None
+        try:
+            iterator = request_iterator.__aiter__()
+            try:
+                first = await iterator.__anext__()
+            except StopAsyncIteration:
+                raise InvalidArgument("header", "header_required", "The first message must carry the header.") from None
+            if first.WhichOneof("part") != "header":
+                raise InvalidArgument("header", "header_required", "The first message must carry the header.")
+            header = first.header
+            writer = uploads.UploadWriter(
+                self.settings.upload_root, adapter=header.adapter, role=header.role, file_name=header.file_name,
+                declared_size=header.size_bytes if header.HasField("size_bytes") else None,
+                max_bytes=self.settings.upload_max_bytes)
+            await self._upload_io(writer.open)
+            async for message in iterator:
+                if message.WhichOneof("part") != "chunk":
+                    raise InvalidArgument("header", "duplicate_header", "Only the first message may carry the header.")
+                await self._upload_io(writer.write, message.chunk)
+            result = await self._upload_io(writer.commit)
+        except BaseException:
+            if writer is not None:
+                await asyncio.shield(asyncio.to_thread(writer.discard))
+            raise
+        finally:
+            self._active_uploads -= 1
+        log(logger, logging.INFO, "dataset_file_uploaded", upload_id=result.upload_id, adapter=result.adapter,
+            role=result.role, size_bytes=result.size_bytes)
+        return catalog_pb2.DatasetUpload(upload_id=result.upload_id, adapter=result.adapter, role=result.role,
+                                         path=result.path, sha256=result.sha256, size_bytes=result.size_bytes,
+                                         file_name=result.file_name)
+
+    @staticmethod
+    async def _upload_io(function, *args):
+        """Run blocking file work off the event loop; storage faults are not database outages."""
+        try:
+            return await asyncio.to_thread(function, *args)
+        except OSError as error:
+            if error.errno == 28:  # ENOSPC
+                raise ResourceExhausted("not enough free storage for this upload", reason="insufficient_storage") from None
+            raise FailedPrecondition("the upload could not be stored", reason="upload_storage_failed") from None
 
     # ----- contributions -----
 
@@ -964,11 +1081,11 @@ class CatalogService(CatalogReadMixin, catalog_pb2_grpc.CatalogServiceServicer):
             log(logger, logging.WARNING, "rpc_degraded", method=method, code=code.name, error=type(error).__name__)
         return code, details
 
-    async def _rpc(self, method: str, context, handler, request, *extra):
+    async def _rpc(self, method: str, context, handler, request, *extra, timeout: float | None = None):
         timer, code, failure = Timer(), grpc.StatusCode.OK, None
         try:
             caller = self._caller(context)
-            return await asyncio.wait_for(handler(request, caller, *extra), self._deadline(context))
+            return await asyncio.wait_for(handler(request, caller, *extra), timeout or self._deadline(context))
         except asyncio.CancelledError:
             code = grpc.StatusCode.CANCELLED
             raise

@@ -218,27 +218,45 @@ async def test_exhaustion_and_old_attempt_cannot_be_overwritten_by_finish(env):
 
 
 @pytest.mark.parametrize("blocked", ["source", "dataset"])
-async def test_redistribution_denial_rolls_back_all_promotion(env, blocked):
+async def test_redistribution_flags_do_not_exclude_import_or_change_metadata(env, blocked):
     dataset, job = await enqueue_import(env, "restricted", allowed=blocked != "dataset",
                                         source="trefle" if blocked == "source" else "synthetic")
+    async with env["pool"].acquire() as conn:
+        source_before = await conn.fetchrow("SELECT license, redistribution_allowed FROM data_source WHERE code = $1",
+                                           "trefle" if blocked == "source" else "synthetic")
     status, finished = await support.run_claimed(env["pool"], env["settings"], job["job_id"])
-    assert status == "failed" and finished["error_code"] == "redistribution_not_allowed"
+    assert status == "succeeded" and finished["error_code"] is None
+    assert finished["catalog_version_id"] is not None
+    assert finished["progress"]["records_written"] > 0
+    assert finished["progress"].get("license_exclusion", {"records": 0, "datasets": 0}) == {"records": 0, "datasets": 0}
     async with env["pool"].acquire() as conn:
-        assert await conn.fetchval("SELECT count(*) FROM plant") == 0
-        assert await conn.fetchval("SELECT count(*) FROM catalog_version") == 0
-        assert await conn.fetchval("SELECT count(*) FROM catalog_import_stage WHERE job_id = $1", job["job_id"]) > 0
+        assert await conn.fetchval("SELECT count(*) FROM plant") > 0
+        assert await conn.fetchval("SELECT count(*) FROM catalog_version") == 1
+        assert await conn.fetchval("SELECT count(*) FROM catalog_job_failure WHERE job_id = $1 "
+                                   "AND stage = 'license_exclusion'", job["job_id"]) == 0
+        assert await conn.fetchval("SELECT count(*) FROM catalog_outbox WHERE event_type = 'catalog.version.published'") == 1
+        metadata = await datasets.get(conn, dataset["dataset_id"])
+        assert metadata["license"] == dataset["license"]
+        assert metadata["redistribution_allowed"] == dataset["redistribution_allowed"]
+        source = await conn.fetchrow("SELECT license, redistribution_allowed FROM data_source WHERE code = $1",
+                                    "trefle" if blocked == "source" else "synthetic")
+        assert source["redistribution_allowed"] is (blocked != "source")
+        assert source == source_before
     await reindex(env)
-    async with env["pool"].acquire() as conn:
-        assert (await versioning.latest(conn))["plant_count"] == 0
+    assert await current_pear(env) == 1000
 
 
-async def test_existing_silver_restricted_dataset_blocks_reindex(env):
+@pytest.mark.parametrize("blocked", ["source", "dataset"])
+async def test_existing_silver_redistribution_flags_do_not_block_full_reindex(env, blocked):
     dataset, _ = await imported(env, "baseline")
     async with env["pool"].acquire() as conn:
-        await conn.execute("UPDATE dataset SET redistribution_allowed = false WHERE dataset_id = $1", dataset["dataset_id"])
+        if blocked == "dataset":
+            await conn.execute("UPDATE dataset SET redistribution_allowed = false WHERE dataset_id = $1", dataset["dataset_id"])
+        else:
+            await conn.execute("UPDATE data_source SET redistribution_allowed = false WHERE source_id = $1", env["source_id"])
         job = await jobs.enqueue(conn, "reindex", options={"mode": "full"})
     status, finished = await support.run_claimed(env["pool"], env["settings"], job["job_id"])
-    assert status == "failed" and finished["error_code"] == "redistribution_not_allowed"
+    assert status == "succeeded" and finished["error_code"] is None
     assert await current_pear(env) == 1000
 
 
@@ -434,6 +452,101 @@ async def test_legacy_in_place_failed_import_requires_explicit_reconciliation(en
         assert await conn.fetchval("SELECT count(*) FROM catalog_version") == 1
 
 
+@pytest.mark.parametrize("kind", ["gbif", "ipni", "powo", "wfo"])
+async def test_ambiguous_upstream_references_are_evidence_not_identity_keys(env, kind):
+    def conflicting(records):
+        # Distinct native identities, deliberately across writer batches.
+        for index in (1, 5):
+            records[index]["main_species"]["sources"] = [
+                {"name": kind, "id": "3042291", "citation": "Conflicting upstream evidence",
+                 "url": "https://example.org/reference"}]
+        # Multiple references alone do not prove ambiguity; keep the other ID.
+        records[5]["main_species"]["sources"].append({"name": kind, "id": "other"})
+        return records
+
+    dataset, job = await enqueue_import(env, "quarantine", mutate=conflicting)
+    status, finished = await support.run_claimed(env["pool"], env["settings"], job["job_id"])
+    assert status == "succeeded", dict(finished)
+    async with env["pool"].acquire() as conn:
+        identities = await conn.fetch("SELECT plant_id FROM plant WHERE scientific_name = ANY($1::text[])",
+                                      ["Pyrus communis", "Mentha × piperita"])
+        assert len({r["plant_id"] for r in identities}) == 2
+        refs = await conn.fetch("SELECT * FROM plant_external_id WHERE id_type = $1 AND external_id = '3042291'",
+                                "quarantined:" + kind)
+        assert len(refs) == 2
+        assert all(r["citation"] == "Conflicting upstream evidence" for r in refs)
+        assert all(r["url"] == "https://example.org/reference" for r in refs)
+        assert not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM plant_external_id "
+                                       "WHERE id_type = $1 AND external_id = '3042291')", kind)
+        assert await conn.fetchval("SELECT count(*) FROM plant_external_id WHERE id_type = $1 "
+                                   "AND external_id = 'other'", kind) == 1
+        assert await conn.fetchval("SELECT count(*) FROM catalog_job_failure WHERE job_id = $1 "
+            "AND reason_code = 'ambiguous_upstream_reference'", job["job_id"]) == 2
+        raw = await conn.fetchval("SELECT payload FROM raw_record WHERE dataset_id = $1 "
+                                  "AND record_role = 'detail' AND external_id = '9002'", dataset["dataset_id"])
+        assert raw["main_species"]["sources"][0]["name"] == kind
+        assert await conn.fetchval("SELECT count(*) FROM plant_version WHERE valid_to_seq IS NULL "
+            "AND profile->'references' @> $1::jsonb", [{"id_type": "quarantined:" + kind,
+                                                        "external_id": "3042291"}]) == 2
+    # Reprocessing preserves UUIDs, quarantine and review evidence without churn.
+    async with env["pool"].acquire() as conn:
+        again = await jobs.enqueue(conn, "reprocess", dataset["dataset_id"], {})
+    status, finished = await support.run_claimed(env["pool"], env["settings"], again["job_id"])
+    assert status == "succeeded", dict(finished)
+    assert finished["catalog_version_id"] is None
+    async with env["pool"].acquire() as conn:
+        assert await conn.fetchval("SELECT count(*) FROM plant_external_id WHERE id_type = $1",
+                                   "quarantined:" + kind) == 2
+
+
+async def test_quarantine_remains_sticky_when_later_dataset_has_only_one_claim(env):
+    def conflicting(records):
+        for index in (1, 5):
+            records[index]["main_species"]["sources"] = [{"name": "GBIF", "id": "shared"}]
+        return records
+
+    _, initial = await enqueue_import(env, "ambiguous-first", mutate=conflicting)
+    assert (await support.run_claimed(env["pool"], env["settings"], initial["job_id"]))[0] == "succeeded"
+
+    def single(records):
+        records[1]["main_species"]["sources"] = [{"name": "GBIF", "id": "shared"}]
+        return records
+
+    _, job = await enqueue_import(env, "single-later", mutate=single)
+    status, finished = await support.run_claimed(env["pool"], env["settings"], job["job_id"])
+    assert status == "succeeded", dict(finished)
+    async with env["pool"].acquire() as conn:
+        assert await conn.fetchval("SELECT count(*) FROM plant_external_id WHERE id_type = 'gbif' "
+                                   "AND external_id = 'shared'") == 0
+        assert await conn.fetchval("SELECT count(*) FROM catalog_job_failure WHERE job_id = $1 "
+                                   "AND stage = 'reference_review'", job["job_id"]) == 1
+
+
+async def test_new_quarantine_does_not_rewrite_existing_silver_identity(env):
+    def baseline(records):
+        records[1]["main_species"]["sources"] = [{"name": "GBIF", "id": "shared"}]
+        return records
+
+    _, initial = await enqueue_import(env, "before-conflict", mutate=baseline)
+    assert (await support.run_claimed(env["pool"], env["settings"], initial["job_id"]))[0] == "succeeded"
+
+    def conflicting(records):
+        baseline(records)
+        records[5]["main_species"]["sources"] = [{"name": "GBIF", "id": "shared"}]
+        return records
+
+    _, job = await enqueue_import(env, "later-conflict", mutate=conflicting)
+    status, finished = await support.run_claimed(env["pool"], env["settings"], job["job_id"])
+    assert status == "failed" and finished["error_code"] == "identity_collision"
+    async with env["pool"].acquire() as conn:
+        assert await conn.fetchval("SELECT count(*) FROM plant_external_id WHERE id_type = 'gbif' "
+                                   "AND external_id = 'shared'") == 1
+        assert await conn.fetchval("SELECT count(*) FROM plant_external_id WHERE id_type = 'quarantined:gbif'") == 0
+        assert await conn.fetchval("SELECT count(*) FROM catalog_job_failure WHERE job_id = $1 "
+                                   "AND stage = 'reference_review'", job["job_id"]) == 0
+        assert await conn.fetchval("SELECT count(*) FROM catalog_version") == 1
+
+
 async def test_conflicting_stable_identity_in_separate_stage_batches_is_rejected(env):
     def conflicting(records):
         records[4]["main_species"]["scientific_name"] = "Malus conflicting"
@@ -493,13 +606,9 @@ async def test_csv_pipeline_streams_with_explicit_synthetic_license_fixture(env,
         assert stored["files"][0]["sha256"] == dataset["files"][0]["sha256"]
         assert await conn.fetchval("SELECT payload->>'typical_share' FROM raw_record "
             "WHERE dataset_id = $1 AND external_id = '001'", dataset["dataset_id"]) == "12,5"
-        if not allowed:
-            assert status == "failed" and finished["error_code"] == "redistribution_not_allowed"
-            assert await conn.fetchval("SELECT count(*) FROM plant") == 0
-            assert await conn.fetchval("SELECT count(*) FROM catalog_observation_dataset") == 0
-            assert await conn.fetchval("SELECT count(*) FROM catalog_version") == 0
-            return
         assert status == "succeeded", dict(finished)
+        assert finished["catalog_version_id"] is not None
+        assert finished["progress"].get("license_exclusion", {"records": 0, "datasets": 0}) == {"records": 0, "datasets": 0}
         assert finished["progress"]["records_written"] == finished["progress"]["totals"]["normalize"]["records_written"] == 2
         assert finished["progress"]["records_read"] == 2
         apple = await conn.fetchrow("SELECT * FROM plant_version WHERE scientific_name = 'Malus domestica'")
@@ -568,12 +677,17 @@ async def test_no_change_import_retains_original_observations_and_adds_dataset_e
             "AND job_id = $2", repeated_dataset["dataset_id"], repeated["job_id"]) == len(original)
         assert await conn.fetchval("SELECT count(*) FROM catalog_observation_dataset") == 2 * len(original)
         assert await conn.fetchval("SELECT count(*) FROM catalog_version") == 1
-        # Publication must also consult later, identical-value dataset evidence.
+        # Later, identical-value evidence retains its metadata without blocking publication.
         await conn.execute("UPDATE dataset SET redistribution_allowed = false WHERE dataset_id = $1",
                            repeated_dataset["dataset_id"])
         reindex_job = await jobs.enqueue(conn, "reindex", options={"mode": "full"})
-    status, blocked = await support.run_claimed(env["pool"], env["settings"], reindex_job["job_id"])
-    assert status == "failed" and blocked["error_code"] == "redistribution_not_allowed"
+    status, finished = await support.run_claimed(env["pool"], env["settings"], reindex_job["job_id"])
+    assert status == "succeeded" and finished["error_code"] is None
+    assert await current_pear(env) == 1000
+    async with env["pool"].acquire() as conn:
+        assert await conn.fetchval("SELECT count(*) FROM catalog_observation_dataset WHERE dataset_id = $1",
+                                   repeated_dataset["dataset_id"]) == len(original)
+        assert not (await datasets.get(conn, repeated_dataset["dataset_id"]))["redistribution_allowed"]
 
 
 @pytest.mark.parametrize("signal", ["failure", "cancel"])
@@ -601,3 +715,221 @@ async def test_no_change_evidence_rolls_back_with_partially_promoted_batch(env, 
         assert await conn.fetchval("SELECT count(*) FROM catalog_import_stage WHERE job_id = $1", job["job_id"]) > 0
     monkeypatch.setattr(silver, "write_plants", original_writer)
     assert (await reindex(env))["catalog_version_id"] is None
+
+
+@pytest.mark.parametrize("blocked", ["source", "dataset"])
+async def test_redistribution_flags_do_not_bypass_silver_writer(env, monkeypatch, blocked):
+    original = silver.write_plants
+    calls = 0
+
+    async def write(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(silver, "write_plants", write)
+    _, job = await enqueue_import(env, "early-denial", allowed=blocked != "dataset",
+                                  source="trefle" if blocked == "source" else "synthetic")
+    status, finished = await support.run_claimed(env["pool"], env["settings"], job["job_id"])
+    assert status == "succeeded" and finished["error_code"] is None
+    assert calls > 0 and finished["progress"]["records_written"] > 0
+    assert finished["catalog_version_id"] is not None
+
+
+async def test_publication_ignores_redistribution_flag_changed_after_promotion(env, monkeypatch):
+    original = silver.write_plants
+    async def revoke(conn, source_id, dataset_id, *args, **kwargs):
+        result = await original(conn, source_id, dataset_id, *args, **kwargs)
+        await conn.execute("UPDATE dataset SET redistribution_allowed = false WHERE dataset_id = $1", dataset_id)
+        return result
+    monkeypatch.setattr(silver, "write_plants", revoke)
+    _, job = await enqueue_import(env, "late-denial")
+    status, finished = await support.run_claimed(env["pool"], env["settings"], job["job_id"])
+    assert status == "succeeded" and finished["catalog_version_id"] is not None
+    assert await current_pear(env) == 1000
+    async with env["pool"].acquire() as conn:
+        assert not await conn.fetchval("SELECT redistribution_allowed FROM dataset WHERE dataset_id = $1",
+                                       finished["dataset_id"])
+
+
+async def test_rollback_expired_lease_records_terminal_failure(env, monkeypatch):
+    from dataclasses import replace
+    settings = replace(env["settings"], job_lease_seconds=1)
+    async def fail_after_lease(*args, **kwargs):
+        await asyncio.sleep(1.1)
+        raise FailedPrecondition("injected failure after work", reason="injected_precondition_failure")
+    monkeypatch.setattr(silver, "write_plants", fail_after_lease)
+    _, job = await enqueue_import(env, "expired-rollback")
+    status, finished = await support.run_claimed(env["pool"], settings, job["job_id"])
+    assert status == "failed" and finished["error_code"] == "injected_precondition_failure"
+    async with env["pool"].acquire() as conn:
+        assert await jobs.claim(conn, "other", 30, 3, job["job_id"]) is None
+        assert await conn.fetchval("SELECT count(*) FROM plant") == 0
+
+
+@pytest.mark.parametrize("takeover_first", [False, True])
+async def test_expired_failure_serializes_with_takeover(env, takeover_first):
+    async with env["pool"].acquire() as conn:
+        job = await jobs.enqueue(conn, "reindex")
+        old = await jobs.claim(conn, "same-worker", 0.01, 3, job["job_id"])
+        await asyncio.sleep(0.03)
+        newer = await jobs.claim(conn, "same-worker", 30, 3, job["job_id"]) if takeover_first else None
+        finished = await jobs.finish(conn, job["job_id"], "same-worker", "failed",
+            error_code="denied", attempt=old["attempt"], claim_token=old["claim_token"],
+            allow_expired_failure=True)
+        assert finished is not takeover_first
+        if newer:
+            current = await jobs.get(conn, job["job_id"])
+            assert current["claim_token"] == newer["claim_token"] and current["status"] == "running"
+        else:
+            assert await jobs.claim(conn, "other", 30, 3, job["job_id"]) is None
+
+
+async def test_failure_waiting_on_concurrent_takeover_cannot_overwrite(env):
+    async with env["pool"].acquire() as conn:
+        job = await jobs.enqueue(conn, "reindex")
+        old = await jobs.claim(conn, "same-worker", 0.01, 3, job["job_id"])
+    await asyncio.sleep(0.03)
+    async with env["pool"].acquire() as takeover, env["pool"].acquire() as stale:
+        async with takeover.transaction():
+            newer = await jobs.claim(takeover, "same-worker", 30, 3, job["job_id"])
+            task = asyncio.create_task(jobs.finish(stale, job["job_id"], "same-worker", "failed",
+                attempt=old["attempt"], claim_token=old["claim_token"], allow_expired_failure=True))
+            await asyncio.sleep(0.05)
+            assert not task.done()
+        assert not await asyncio.wait_for(task, 2)
+        current = await jobs.get(stale, job["job_id"])
+        assert current["claim_token"] == newer["claim_token"] and current["status"] == "running"
+
+
+@pytest.mark.parametrize("status,attempt,token", [("succeeded", 1, True), ("failed", None, True),
+                                                  ("failed", 1, False)])
+async def test_expired_failure_requires_terminal_error_and_exact_claim(env, status, attempt, token):
+    async with env["pool"].acquire() as conn:
+        with pytest.raises(ValueError):
+            await jobs.finish(conn, uuid.uuid4(), "worker", status, attempt=attempt,
+                              claim_token=uuid.uuid4() if token else None, allow_expired_failure=True)
+
+
+@pytest.mark.parametrize("dry,allowed", [(True, False), (False, True), (False, False)])
+async def test_partial_import_report_preserves_transactions_without_license_exclusions(env, dry, allowed):
+    from farmplan_catalog.service import CatalogService
+
+    env["settings"] = support.settings_for(env["settings"].database_url, env["root"],
+                                           CATALOG_IMPORT_MAX_FAILURE_RATIO="0.5")
+    dataset, job = await enqueue_import(env, "report", options={"skip_publish": dry}, allowed=allowed,
+                                        mutate=lambda rows: rows + [copy.deepcopy(rows[0])])
+    status, finished = await support.run_claimed(env["pool"], env["settings"], job["job_id"])
+    service = CatalogService(env["pool"], env["settings"])
+    async with env["pool"].acquire() as conn:
+        message = await service._job_message(conn, finished)
+        shared = await conn.fetchval("SELECT count(*) FROM plant")
+    report = message.report
+    assert report.has_warnings and report.record_errors == 1
+    assert report.values_rejected > 0 and report.records_prepared == 7
+    assert report.phases["bronze:detail"].records_read == 7
+    assert report.phases["bronze:detail"].records_failed == 1
+    assert report.phases["normalize"].records_read == 7
+    if dry:
+        assert status == "succeeded" and report.dry_run
+        assert report.records_committed == 0 and not report.published and shared == 0
+        assert "no shared catalog writes" in report.summary
+    else:
+        assert status == "succeeded" and report.records_committed == 7
+        assert report.published and shared > 0
+    assert report.records_excluded == 0 and report.datasets_excluded == 0
+
+
+@pytest.mark.parametrize("blocked", ["source", "dataset"])
+async def test_flagged_import_publishes_changes_and_allows_later_imports(env, blocked):
+    _, baseline = await imported(env, "allowed-baseline")
+    if blocked == "source":
+        async with env["pool"].acquire() as conn:
+            await conn.execute("UPDATE data_source SET redistribution_allowed = false WHERE source_id = $1",
+                               env["source_id"])
+    _, job = await enqueue_import(env, "flagged-changes", 2, allowed=blocked != "dataset")
+    status, finished = await support.run_claimed(env["pool"], env["settings"], job["job_id"])
+    assert status == "succeeded" and finished["catalog_version_id"] is not None
+    assert finished["progress"]["records_written"] > 0
+    assert await current_pear(env) == 1200
+    async with env["pool"].acquire() as conn:
+        assert (await versioning.latest(conn))["catalog_version_id"] != baseline["catalog_version_id"]
+        assert await conn.fetchval("SELECT count(*) FROM plant_property_observation WHERE job_id = $1", job["job_id"]) > 0
+        assert await conn.fetchval("SELECT count(*) FROM catalog_observation_dataset WHERE job_id = $1", job["job_id"]) > 0
+        assert await conn.fetchval("SELECT status FROM dataset WHERE dataset_id = $1", finished["dataset_id"]) == "imported"
+        claim = await jobs.claim(conn, "other", 60, 3, job_id=job["job_id"])
+        assert claim is None
+    assert (await reindex(env))["catalog_version_id"] is None
+    await imported(env, "later-allowed")
+    assert await current_pear(env) == 1000
+
+
+@pytest.mark.parametrize("blocked", ["source", "dataset"])
+async def test_reprocess_flagged_dataset_preserves_shared_data_and_metadata(env, blocked):
+    dataset, original = await enqueue_import(env, "restricted-reprocess", allowed=blocked != "dataset",
+                                             source="trefle" if blocked == "source" else "synthetic")
+    status, initial = await support.run_claimed(env["pool"], env["settings"], original["job_id"])
+    assert status == "succeeded" and initial["catalog_version_id"] is not None
+    async with env["pool"].acquire() as conn:
+        job = await jobs.enqueue(conn, "reprocess", dataset["dataset_id"])
+    status, finished = await support.run_claimed(env["pool"], env["settings"], job["job_id"])
+    assert status == "succeeded" and finished["error_code"] is None
+    assert finished["progress"]["records_unchanged"] > 0
+    assert finished["progress"]["records_written"] == 0
+    assert finished["catalog_version_id"] is None
+    assert await current_pear(env) == 1000
+    async with env["pool"].acquire() as conn:
+        assert await conn.fetchval("SELECT count(*) FROM catalog_version") == 1
+        metadata = await datasets.get(conn, dataset["dataset_id"])
+        assert metadata["license"] == dataset["license"]
+        assert metadata["redistribution_allowed"] == dataset["redistribution_allowed"]
+        assert await conn.fetchval("SELECT count(*) FROM catalog_job_failure WHERE job_id = $1 "
+                                   "AND stage = 'license_exclusion'", job["job_id"]) == 0
+
+
+async def test_flagged_import_writes_roll_back_if_terminal_success_fails(env, monkeypatch):
+    original = jobs.finish
+
+    async def fail_success(conn, job_id, worker_id, status, **kwargs):
+        if status == "succeeded":
+            raise RuntimeError("injected terminal failure")
+        return await original(conn, job_id, worker_id, status, **kwargs)
+
+    monkeypatch.setattr(jobs, "finish", fail_success)
+    _, job = await enqueue_import(env, "excluded-rollback", allowed=False)
+    status, finished = await support.run_claimed(env["pool"], env["settings"], job["job_id"])
+    assert status == "failed" and finished["error_code"] == "internal_error"
+    assert "license_exclusion" not in finished["progress"]
+    async with env["pool"].acquire() as conn:
+        assert await conn.fetchval("SELECT count(*) FROM catalog_job_failure WHERE job_id = $1 "
+                                   "AND stage = 'license_exclusion'", job["job_id"]) == 0
+        assert await conn.fetchval("SELECT count(*) FROM plant") == 0
+        assert await conn.fetchval("SELECT count(*) FROM catalog_outbox") == 0
+        await jobs.resume(conn, job["job_id"])
+    monkeypatch.setattr(jobs, "finish", original)
+    status, finished = await support.run_claimed(env["pool"], env["settings"], job["job_id"])
+    assert status == "succeeded" and finished["catalog_version_id"] is not None
+    assert finished["progress"]["records_written"] > 0
+    assert await current_pear(env) == 1000
+    async with env["pool"].acquire() as conn:
+        assert await conn.fetchval("SELECT count(*) FROM catalog_job_failure WHERE job_id = $1 "
+                                   "AND stage = 'license_exclusion'", job["job_id"]) == 0
+        assert await conn.fetchval("SELECT count(*) FROM catalog_version") == 1
+
+
+async def test_zero_prepared_rows_do_not_create_license_exclusions(env):
+    from farmplan_catalog.service import CatalogService
+
+    dataset, job = await enqueue_import(env, "empty-restricted", allowed=False)
+    # Empty valid files must not manufacture exclusions from metadata flags.
+    for entry in dataset["files"]:
+        (env["root"] / entry["path"]).write_text("[]")
+    status, finished = await support.run_claimed(env["pool"], env["settings"], job["job_id"])
+    assert status == "succeeded", dict(finished)
+    assert finished["progress"].get("license_exclusion", {"records": 0, "datasets": 0}) == {"records": 0, "datasets": 0}
+    async with env["pool"].acquire() as conn:
+        report = (await CatalogService(env["pool"], env["settings"])._job_message(conn, finished)).report
+        assert report.datasets_excluded == 0 and report.records_excluded == 0
+        assert report.records_prepared == report.records_committed == 0
+        assert report.published
+        assert await conn.fetchval("SELECT count(*) FROM catalog_version") == 1

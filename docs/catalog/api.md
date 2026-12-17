@@ -49,10 +49,13 @@ All REST paths are prefixed with `/api/v1/catalog`.
 | `ListDatasets` | `GET /datasets` | Admin |
 | `StartDatasetImport` | `POST /datasets/{id}/imports` (202) | Admin; `reprocess`, `skipPublish` |
 | `ListDatasetImports` | `GET /imports` | Admin |
-| `GetImportStatus` | `GET /imports/{id}` | Admin; progress, stage, statistics, failures |
+| `GetImportStatus` | `GET /imports/{id}` | Admin; phase progress and additive import report |
+| `ListJobFailures` | `GET /imports/{id}/failures` | Admin; bounded, signed-keyset pagination of existing issue records |
 | `CancelDatasetImport` | `POST /imports/{id}/cancel` | Admin |
 | `StartReindex` | `POST /reindex` (202) | Admin; `mode=search|full` |
 | `GetReindexStatus` | `GET /reindex/{id}` | Admin |
+| `ListDataSources` | `GET /data-sources` | Admin; `{"data": [{source, datasetCount, latestDatasetId, latestDatasetStatus, latestRegisteredAt}], "adapters": [{name, roles, fileFormat}]}` |
+| `UploadDatasetFile` | `PUT /uploads?adapter=&role=&fileName=` (201) | Admin; client-streaming. Raw request body is the file; returns `uploadId`, `path`, `sha256`, `sizeBytes` for `POST /datasets`. See [ADR 0012](../decisions/0012-catalog-dataset-uploads.md) |
 | `CreateContribution` | `POST /contributions` (201) | `new_plant`, `add_property`, `correction`, `site_data` |
 | `ListContributions` | `GET /contributions` | `scope=mine|public|review_queue` |
 | `GetContribution` | `GET /contributions/{id}` | |
@@ -62,6 +65,26 @@ All REST paths are prefixed with `/api/v1/catalog`.
 | `GetPlantProfile` | `GET /profiles/{id}` | Algorithm-ready profile for Planning |
 | `BatchGetPlantProfiles` | `POST /profiles/batch-get` | |
 | `StreamPlantProfiles` | gRPC only | Server stream in batches of `CATALOG_PLANNING_BATCH_SIZE` (default 1000), pinned to one version |
+
+## Job progress
+
+Admin status and job lists expose independently visible publication stages `publish:waiting`, `publish:prepare`, `publish:promote`, `publish:resolve`, and `publish:version` through the existing string field. During promote/resolve, `progress.recordsRead` counts completed-batch inputs/heads and `recordsTotal` is that phase's work size; counters reset per phase. Unknown totals are zero, not a completion claim. `recordsWritten`/`recordsUnchanged` stay zero until atomic success. `heartbeatAt` reports a live reporting worker even during a long SQL statement; it is not lease authority or proof of SQL advancement. Resume clears stale visible progress immediately. See [complete semantics](pipeline.md#externally-visible-publication-progress). No public payloads or additional permissions are introduced.
+
+### Partial success and import reports
+
+Import/reprocess jobs include `report` on status, list, start and cancel responses. Status strings are unchanged: display **success with warnings** when `status == "succeeded" && report.hasWarnings`. Do not infer a clean import from the current phase's `progress.recordsFailed == 0`. Reports are computed from persisted phase totals and the existing `catalog_job_failure` rows in the same read snapshot; historical jobs with those records need no backfill or new schema.
+
+- `report.phases` includes completed `bronze:<role>` and `normalize` counters, including `recordsStaged` and `valuesRejected`. `recordsRead` is phase-specific: paired detail and summary rows are not additional plants. Never sum phases into a plant count. Incomplete phases remain in the existing live `progress`; absence from the report does not mean they ran with zero errors.
+- `recordsPrepared` counts staged normalized inputs at completed normalization, not unique plant identities. `recordsCommitted` counts written plus unchanged normalized inputs only after successful non-dry-run atomic commit; unchanged inputs are not new inserts. Both are zero until their respective completion is confirmed.
+- `recordsExcluded` and `datasetsExcluded` remain compatible ImportReport HTTP fields for historical license exclusions, not record-quality errors. For older jobs, they count excluded staged inputs (not unique plants) and datasets; an empty excluded dataset may have `datasetsExcluded = 1` and `recordsExcluded = 0`. Historical reports remain unchanged. New imports produce no license exclusions and report zero for these fields.
+- `published` means a catalog version is associated with this job; it does not assert a new version was created (idempotent publication may reuse an existing version). Use the existing `catalogVersion` label for reads.
+- `recordErrors` counts rejected source/normalization records, `valuesRejected` counts individual omitted values, and `referenceReviews` counts affected records retained with quarantined references, not reference pairs or dropped plants. The three categories are disjoint issue counts, not a count of distinct affected plants. A rejected paired detail does not necessarily reject its summary-derived normalized input.
+- `dryRun` explicitly means no shared Silver/Gold writes; Bronze and job-local staging may exist. `referenceReviewCompleted` is false for historically license-excluded datasets, dry runs and unsuccessful jobs, because publication-time review/markers may not have run or may have rolled back. Zero review markers is not proof of collision freedom.
+- `summary` is fixed-template English display text without source payloads. Frontends should use the structured fields for localization. Existing fatal `errorCode`/`errorMessage` remain separate; warnings never convert a failed job into success.
+
+`GET /imports/{id}/failures?pageSize=50&pageToken=...` returns the usual `data`/`pagination` envelope. Each entry has an opaque decimal-string `id`, original `externalId`, `stage`, machine-readable `reason`, `category` (`record_error`, `value_rejection`, `reference_review`, `license_exclusion`) and sanitized fixed guidance in `message`. It reuses existing issue rows and ordering `(job_id, failure_id)`, not another error store. Stored free-form messages and raw payloads are deliberately not exposed. Tokens bind the job and operation; missing jobs return 404, non-admins 403, malformed/tampered tokens 400. Active-job pages are not a frozen export; subsequent committed issues may appear. Full source evidence remains in Catalog-owned Bronze/staging and operator tooling, not public catalog reads.
+
+Historical issues retain category/stage `license_exclusion` and reason `redistribution_not_allowed`; new imports do not create them. Catalog performs no automatic incoming exclusion or shared-provenance/history/publication license checks, including when source or dataset `redistribution_allowed` is false. Redistribution flags, license and attribution metadata and provenance remain unchanged. Licensing compliance is the operator's responsibility; no legal right is granted. Previously succeeded excluded jobs require a **new import job**, not automatic resume of success. `skipPublish`, identity, authentication/authorization, moderation, transaction/lease fencing and record-quality safety remain unchanged.
 
 ## Pagination
 

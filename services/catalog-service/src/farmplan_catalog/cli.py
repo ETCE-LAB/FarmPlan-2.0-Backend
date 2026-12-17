@@ -115,7 +115,7 @@ async def command(args, settings) -> int:
             _print(_job(await jobs.get(conn, uuid.UUID(args.job_id))))
             return 0
         if args.command == "jobs":
-            rows = await conn.fetch(f"SELECT {jobs.JOB_COLUMNS} FROM catalog_job ORDER BY created_at DESC LIMIT $1", args.limit)
+            rows = await conn.fetch(f"SELECT {jobs.READ_COLUMNS} FROM catalog_job ORDER BY created_at DESC LIMIT $1", args.limit)
             _print([_job(r) for r in rows])
             return 0
         if args.command == "failures":

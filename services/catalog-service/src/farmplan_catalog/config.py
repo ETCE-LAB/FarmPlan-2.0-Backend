@@ -67,6 +67,12 @@ class Settings:
     shutdown_grace_seconds: float = 15.0
     readiness_interval_seconds: float = 5.0
     dataset_root: Path = Path("/datasets")
+    # Writable, service-owned area for files uploaded through UploadDatasetFile. Registered
+    # paths starting with `uploads/` resolve here; None disables uploads.
+    upload_root: Path | None = None
+    upload_max_bytes: int = 2 * 1024 ** 3
+    upload_timeout_seconds: float = 3600.0
+    upload_max_concurrent: int = 2
     import_batch_size: int = 500
     import_max_failure_ratio: float = 0.05
     worker_poll_seconds: float = 5.0
@@ -134,6 +140,10 @@ class Settings:
             shutdown_grace_seconds=_float(env, "CATALOG_SHUTDOWN_GRACE_SECONDS", 15.0, 0, 300),
             readiness_interval_seconds=_float(env, "CATALOG_READINESS_INTERVAL_SECONDS", 5.0, 0.5, 300),
             dataset_root=Path(env.get("CATALOG_DATASET_ROOT", "/datasets")),
+            upload_root=Path(upload_root) if (upload_root := env.get("CATALOG_UPLOAD_ROOT", "").strip()) else None,
+            upload_max_bytes=_int(env, "CATALOG_UPLOAD_MAX_BYTES", 2 * 1024 ** 3, 1, 64 * 1024 ** 3),
+            upload_timeout_seconds=_float(env, "CATALOG_UPLOAD_TIMEOUT_SECONDS", 3600.0, 1, 86400),
+            upload_max_concurrent=_int(env, "CATALOG_UPLOAD_MAX_CONCURRENT", 2, 1, 32),
             import_batch_size=_int(env, "CATALOG_IMPORT_BATCH_SIZE", 500, 1, 20000),
             import_max_failure_ratio=_float(env, "CATALOG_IMPORT_MAX_FAILURE_RATIO", 0.05, 0, 1),
             worker_poll_seconds=_float(env, "CATALOG_WORKER_POLL_SECONDS", 5.0, 0.1, 3600),

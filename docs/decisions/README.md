@@ -14,6 +14,7 @@
 | [0008 – Catalog publication and review safety](0008-catalog-publication-safety.md) | Implemented in working tree; review/deployed acceptance pending | Job-local staging, atomic fenced promotion, shared lock order, private overlays, reviewed identity precedence, licensing guards |
 | [0010 – Weather archive and Farm outbox](0010-weather-archive-and-farm-outbox.md) | Accepted; implemented for Farm and Analysis | Farm location + transactional `farm_outbox`, relay, grid-deduplicated monthly Bright Sky/DWD archive in Analysis |
 | [0011 – Field hardiness zone](0011-field-hardiness-zone.md) | Accepted; implemented for Farm, Analysis and Gateway | coords.zone lookup cached per 0.01° cell, quota-aware relay write-back into read-only Field properties |
+| [0012 – Catalog dataset uploads](0012-catalog-dataset-uploads.md) | Accepted; implemented for Catalog and Gateway | Streamed admin uploads into a Catalog-owned upload volume, `ListDataSources`, GUI validate/import flow |
 
 ADRs distinguish verified current behavior, accepted policy, implementation outstanding, and unresolved technical details. Acceptance of a policy is not evidence of deployed enforcement or functional completion. Gateway, Identity, Farm, and Catalog have domain runtime code; Planning, Analysis, and Media remain health placeholders, a Catalog-owned job worker is implemented, while generic cross-domain outbox delivery remains unimplemented.
 

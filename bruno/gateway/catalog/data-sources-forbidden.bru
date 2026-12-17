@@ -1,0 +1,20 @@
+meta {
+  name: Data sources require admin role
+  type: http
+  seq: 28
+}
+
+get {
+  url: {{gateway_url}}/api/v1/catalog/data-sources
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{user_token}}
+}
+
+tests {
+  test("regular users cannot list import sources", function() {
+    expect(res.getStatus()).to.equal(403);
+  });
+}

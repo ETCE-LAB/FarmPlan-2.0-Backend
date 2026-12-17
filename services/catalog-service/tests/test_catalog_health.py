@@ -20,7 +20,7 @@ from farmplan_catalog.health import PROBE_TIMEOUT, SCHEMA_QUERIES, SERVICE_NAME,
 pytestmark = pytest.mark.asyncio
 
 
-def pool_double(version="3"):
+def pool_double(version="4"):
     async def fetchval(query, **kwargs):
         return 1 if query == "SELECT 1" else version
 
@@ -44,7 +44,7 @@ async def test_catalog_health_is_bounded_and_exposes_no_counts():
     assert "plants" not in str(report) and "users" not in str(report)
 
 
-@pytest.mark.parametrize("version", [None, "1", "2", "4"])
+@pytest.mark.parametrize("version", [None, "1", "2", "3", "5"])
 async def test_catalog_diagnostics_require_exact_schema_marker(version):
     pool, _, _ = pool_double(version)
     report = await create_health(pool).report()
@@ -211,7 +211,7 @@ async def test_catalog_real_postgres_schema_version_and_current_tables():
             await pool.execute(migration.read_text())
             report = await diagnostics.report()
             assert report.checks["database"].status == "ok"
-            assert report.status == ("ok" if index == 2 else "error")
+            assert report.status == ("ok" if index == len(migrations) - 1 else "error")
         await pool.execute("ALTER TABLE catalog_import_stage RENAME COLUMN payload TO missing_payload")
         report = await diagnostics.report()
         assert report.checks["database"].status == "ok"
