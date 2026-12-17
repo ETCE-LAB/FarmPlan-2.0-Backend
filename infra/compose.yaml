@@ -139,6 +139,26 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  # Delivers farm_outbox events (Farm/Field location changes) to Analysis at least once
+  # and writes Field hardiness zones back into Farm-owned Field rows.
+  farm-outbox-relay:
+    build:
+      context: ..
+      dockerfile: infra/docker/farm-service.Dockerfile
+    command: ["python", "-m", "farmplan_farm.outbox_relay"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-farmplan}:${POSTGRES_PASSWORD:-farmplan-dev-only}@postgres:5432/${POSTGRES_DB:-farmplan}
+      ANALYSIS_SERVICE_ADDRESS: ${ANALYSIS_SERVICE_ADDRESS:-analysis-service:50051}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-local-development-only-internal-auth-secret-change-me}
+      FARM_OUTBOX_MAX_ATTEMPTS: ${FARM_OUTBOX_MAX_ATTEMPTS:-10}
+    depends_on:
+      farm-migrations:
+        condition: service_completed_successfully
+      analysis-service:
+        condition: service_started
+    restart: unless-stopped
+
   # Catalog Service (ADR 0007): own database and login role on the shared instance,
   # one-off init and migration jobs, a stateless gRPC server, a job worker and an
   # on-demand admin process. Datasets are mounted read-only and never copied into images.
@@ -253,15 +273,84 @@ services:
       PORT: "50051"
     restart: unless-stopped
 
+  # Analysis Service (ADR 0010, ADR 0011): own database and login role, gRPC server (also
+  # the cached coords.zone hardiness lookup) and a separate weather archive worker that
+  # calls the external Bright Sky API (DWD open data).
+  analysis-db-init:
+    image: postgis/postgis:16-3.4
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB:-farmplan}
+      PGUSER: ${POSTGRES_USER:-farmplan}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-farmplan-dev-only}
+      PGCONNECT_TIMEOUT: "10"
+      ANALYSIS_DB_NAME: ${ANALYSIS_DB_NAME:-farmplan_analysis}
+      ANALYSIS_DB_USER: ${ANALYSIS_DB_USER:-farmplan_analysis}
+      ANALYSIS_DB_PASSWORD: ${ANALYSIS_DB_PASSWORD:-analysis-dev-only}
+    command: ["sh", "/scripts/init_analysis_db.sh"]
+    volumes:
+      - ../scripts/init_analysis_db.sh:/scripts/init_analysis_db.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  analysis-migrations:
+    image: postgis/postgis:16-3.4
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${ANALYSIS_DB_NAME:-farmplan_analysis}
+      PGUSER: ${ANALYSIS_DB_USER:-farmplan_analysis}
+      PGPASSWORD: ${ANALYSIS_DB_PASSWORD:-analysis-dev-only}
+      PGCONNECT_TIMEOUT: "10"
+    command: ["sh", "/scripts/run_sql_migrations.sh"]
+    volumes:
+      - ../scripts/run_sql_migrations.sh:/scripts/run_sql_migrations.sh:ro
+      - ../services/analysis-service/migrations:/migrations:ro
+    depends_on:
+      analysis-db-init:
+        condition: service_completed_successfully
+    restart: "no"
+
   analysis-service:
     build:
       context: ..
-      dockerfile: infra/docker/dev-grpc-service.Dockerfile
-      args:
-        SERVICE_NAME: analysis-service
+      dockerfile: infra/docker/analysis-service.Dockerfile
+    image: farmplan/analysis-service:dev
+    environment: &analysis-env
+      APP_ENV: ${APP_ENV:-development}
+      ANALYSIS_DATABASE_URL: postgresql://${ANALYSIS_DB_USER:-farmplan_analysis}:${ANALYSIS_DB_PASSWORD:-analysis-dev-only}@postgres:5432/${ANALYSIS_DB_NAME:-farmplan_analysis}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-local-development-only-internal-auth-secret-change-me}
+      ANALYSIS_ALLOWED_SERVICES: ${ANALYSIS_ALLOWED_SERVICES:-farm-service}
+      WEATHER_PROVIDER_BASE_URL: ${WEATHER_PROVIDER_BASE_URL:-https://api.brightsky.dev}
+      WEATHER_ARCHIVE_START: ${WEATHER_ARCHIVE_START:-2010-01}
+      WEATHER_REQUEST_INTERVAL_SECONDS: ${WEATHER_REQUEST_INTERVAL_SECONDS:-1}
+      WEATHER_MAX_DISTANCE_M: ${WEATHER_MAX_DISTANCE_M:-50000}
+      HARDINESS_PROVIDER_BASE_URL: ${HARDINESS_PROVIDER_BASE_URL:-https://coords.zone}
+      # Optional free-tier key (1,000 lookups/month instead of 100); never commit it.
+      HARDINESS_API_KEY: ${HARDINESS_API_KEY:-}
+      LOG_LEVEL: ${ANALYSIS_LOG_LEVEL:-INFO}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import grpc; from grpc_health.v1 import health_pb2, health_pb2_grpc; c = grpc.insecure_channel('127.0.0.1:50051'); r = health_pb2_grpc.HealthStub(c).Check(health_pb2.HealthCheckRequest(service='farmplan.analysis.v1.AnalysisService'), timeout=2); raise SystemExit(0 if r.status == 1 else 1)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      analysis-migrations:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  analysis-weather-worker:
+    image: farmplan/analysis-service:dev
+    command: ["python", "-m", "farmplan_analysis.worker"]
     environment:
-      SERVICE_NAME: analysis-service
-      PORT: "50051"
+      <<: *analysis-env
+    healthcheck:
+      disable: true
+    depends_on:
+      analysis-service:
+        condition: service_started
     restart: unless-stopped
 
   media-service:

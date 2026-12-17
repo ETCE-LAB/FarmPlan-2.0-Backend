@@ -108,6 +108,14 @@ Shapely and pyproj are declared service dependencies for topology validation and
 
 `.venv/bin/python -m pytest -q` passed all 128 tests without skips. Coverage includes Field ownership, geometry failures, bulk/PATCH rollback, loopback gRPC, and SQL transaction-double orchestration. Live PostgreSQL migration/FK/locking behavior, deployed-stack acceptance, and Bruno execution remain unverified; Docker daemon access was denied during the integration probe.
 
+### Weather archive (Farm outbox → Analysis)
+
+Compose adds `analysis-db-init`, `analysis-migrations`, `analysis-service`, `analysis-weather-worker` and `farm-outbox-relay`. Rebuild Farm and Analysis together and apply Farm migration `003` before starting the updated Farm service. The worker calls the public Bright Sky API (free, keyless; DWD terms apply). Inspect progress with `SELECT cell_id, status, fetched_through, last_error FROM weather_cell;` in `farmplan_analysis` and `SELECT status, last_error, count(*) FROM farm_outbox GROUP BY 1, 2;` in the Farm database. Details: [Analysis Service](../services/analysis-service/README.md).
+
+Field hardiness zones use the same relay and the coords.zone API. That API is free and needs no key, but is limited to 100 lookups per month per IP (1,000 with a free `HARDINESS_API_KEY`). Avoid backfilling large datasets in development. Check `SELECT * FROM provider_quota;` and `SELECT status, count(*) FROM hardiness_zone_cell GROUP BY 1;` in `farmplan_analysis`. A live isolated Compose run on December 17, 2026 resolved 3 Fields in 2 cells with 2 provider requests. After this increment, `python -m pytest -q` passed 766 tests with no skips in the CI-equivalent container.
+
+Validation on December 17, 2026 (Python 3.12 container with the CI requirements, disposable PostGIS 16 reached through `CATALOG_TEST_DATABASE_URL`): `python -m pytest -q` passed 751 tests with no skips. An isolated Compose project (`-p fp-weather-e2e`, overridden PostgreSQL port) with the live Bright Sky API stored 203 months for one shared cell after three Farm creations by three users. It made 17 provider requests and removed its volumes afterwards.
+
 ### Python tests
 
 ```sh
@@ -131,7 +139,7 @@ Farm/Field now have dedicated tests under `services/farm-service/tests`, includi
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on every push and on pull requests targeting `develop` or `main`. It contains two jobs:
 
-- **Python tests:** installs Python 3.12 (matching the service images) and the Identity/Gateway/Catalog development requirements, starts disposable PostGIS 16, sets `CATALOG_TEST_DATABASE_URL`, and runs `python -m pytest -q`.
+- **Python tests:** installs Python 3.12 (matching the service images) and the Identity/Gateway/Catalog/Analysis development requirements, starts disposable PostGIS 16, sets `CATALOG_TEST_DATABASE_URL`, `FARM_TEST_DATABASE_URL` and `ANALYSIS_TEST_DATABASE_URL`, and runs `python -m pytest -q`.
 - **Compose configuration:** runs `docker compose -f infra/compose.yaml config --quiet`.
 
 The updated workflow includes Catalog PostgreSQL and Gateway→Catalog loopback acceptance tests, but has not been executed on GitHub in this review follow-up. It does not start the full Compose stack. Formatting, linting, type checks, Conventional Commit/AI-trailer validation, and branch protection are not yet part of CI.

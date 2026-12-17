@@ -282,3 +282,26 @@ def test_treeline_options_rejection_preserves_state(setup, options):
     path = f'/api/v1/fields/{data["id"]}'
     assert client.patch(path, headers=HEADERS, json={"treelineOptions": options}).status_code == 422
     assert client.get(path, headers=HEADERS).json() == data
+
+
+def test_hardiness_zone_is_read_only_and_follows_field_geometry(setup):
+    import uuid as _uuid
+    client, service, _ = setup
+    data = create(client)
+    assert (data["hardinessZone"], data["localHardinessZone"], data["hardinessZoneStatus"]) == (None, None, "pending")
+    for body in (dict(payload(), hardinessZone="8b"), dict(payload(), hardinessZoneStatus="available")):
+        assert client.post(BASE, headers=HEADERS, json=body).status_code == 422
+    path = f'/api/v1/fields/{data["id"]}'
+    assert client.patch(path, headers=HEADERS, json={"hardinessZone": "8b"}).status_code == 422
+    # Simulate the relay result; unrelated edits keep it, moving the Field resets it.
+    service.pool.fields[_uuid.UUID(data["id"])].update(hardinessZone="7b", localHardinessZone="Z7b", hardinessZoneStatus="available")
+    kept = client.patch(path, headers=HEADERS, json={"name": "renamed"}).json()
+    assert (kept["hardinessZone"], kept["localHardinessZone"], kept["hardinessZoneStatus"]) == ("7b", "Z7b", "available")
+    moved = client.patch(path, headers=HEADERS, json={"geometry": square(10.02)}).json()
+    assert (moved["hardinessZone"], moved["hardinessZoneStatus"]) == (None, "pending")
+    events = [e for e in service.pool.outbox if e["event_type"] == "field.location.changed"]
+    assert [str(e["aggregate_id"]) for e in events] == [data["id"], data["id"]]
+    # Fields stored before this feature have no status; the response still validates.
+    legacy = next(f for f in service.pool.fields.values() if f["id"] != data["id"])
+    assert "hardinessZoneStatus" not in legacy
+    assert client.get(f'/api/v1/fields/{legacy["id"]}', headers=HEADERS).json()["hardinessZoneStatus"] is None

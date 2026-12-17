@@ -1,0 +1,137 @@
+syntax = "proto3";
+
+package farmplan.analysis.v1;
+
+// Analysis Service contract (version 1).
+//
+// Caller identity is never part of a request message. Callers attach the signed
+// `x-farmplan-caller` metadata entry (ADR 0007); the Analysis Service verifies it
+// locally and enforces its own authorization.
+//
+// Weather archive: monthly climate aggregates derived from hourly DWD observations
+// (provider: Bright Sky). Archives are keyed by a fixed geographic grid cell, never by
+// Farm or user, so nearby Farms share one archive and no data is fetched or stored
+// twice. Coordinates are WGS84 (EPSG:4326) decimal degrees; latitude and longitude are
+// separate fields, so there is no axis-order ambiguity. Months are UTC calendar months.
+//
+// Compatibility: fields are only ever added. Never renumber or reuse field numbers.
+service AnalysisService {
+  // Idempotently registers the grid cell containing the given point for the monthly
+  // weather archive and queues it for background retrieval. Repeated calls for any
+  // point in the same cell return the same archive and never refetch existing months.
+  // Callers: internal services only (allow-listed service contexts).
+  rpc EnsureWeatherArchive (EnsureWeatherArchiveRequest) returns (EnsureWeatherArchiveResponse);
+
+  // Returns stored monthly aggregates for the grid cell containing the point.
+  // Callers: allow-listed internal services or registered users (not guests).
+  rpc GetMonthlyWeather (GetMonthlyWeatherRequest) returns (GetMonthlyWeatherResponse);
+
+  // Plant hardiness zone for the 0.01° grid cell containing the point (provider:
+  // coords.zone). Cached per cell; the provider is called only on a cache miss.
+  // Callers: allow-listed internal services only (each miss consumes provider quota).
+  // Errors: RESOURCE_EXHAUSTED when the provider quota is used up; the trailing metadata
+  // entry `retry-after-seconds` says when to retry. UNAVAILABLE for transient provider
+  // failures, FAILED_PRECONDITION when the provider rejects the request or credentials.
+  rpc GetHardinessZone (GetHardinessZoneRequest) returns (GetHardinessZoneResponse);
+}
+
+message EnsureWeatherArchiveRequest {
+  double latitude = 1;
+  double longitude = 2;
+}
+
+message WeatherArchive {
+  // Stable grid cell id, for example "grid0.25:569:751".
+  string cell_id = 1;
+  double grid_degrees = 2;
+  // Cell centre; this is the point queried at the provider.
+  double center_latitude = 3;
+  double center_longitude = 4;
+  // pending | running | complete | no_coverage | failed
+  string status = 5;
+  // First day of the first and last stored month (ISO 8601 date), empty if none.
+  string first_month = 6;
+  string fetched_through = 7;
+  // Sanitized error code of the last failed attempt, never a raw provider message.
+  string last_error = 8;
+  string provider = 9;
+  string attribution = 10;
+}
+
+message EnsureWeatherArchiveResponse {
+  WeatherArchive archive = 1;
+  // True only for the call that created the archive.
+  bool created = 2;
+}
+
+message GetMonthlyWeatherRequest {
+  double latitude = 1;
+  double longitude = 2;
+  // Optional inclusive month bounds as "YYYY-MM"; empty means unbounded.
+  string from_month = 3;
+  string to_month = 4;
+}
+
+// Units: temperatures and dew point °C, precipitation mm, sunshine hours, solar
+// irradiation kWh/m², pressure hPa, humidity and cloud cover %, wind km/h, direction
+// degrees (meteorological "from" direction). Unset optional fields mean no data.
+message MonthlyWeather {
+  string month = 1; // "YYYY-MM" (UTC)
+  uint32 hours_in_month = 2;
+  // Hourly observations per variable, e.g. {"temperature": 718}.
+  map<string, uint32> coverage = 3;
+  optional double temperature_mean_c = 4;
+  optional double temperature_min_c = 5;
+  optional double temperature_max_c = 6;
+  optional double daily_min_mean_c = 7;
+  optional double daily_max_mean_c = 8;
+  uint32 temperature_days = 9;
+  uint32 frost_days = 10;
+  uint32 ice_days = 11;
+  uint32 summer_days = 12;
+  uint32 hot_days = 13;
+  optional double growing_degree_days_base5 = 14;
+  optional double growing_degree_days_base10 = 15;
+  optional double precipitation_mm = 16;
+  uint32 precipitation_days = 17;
+  optional double precipitation_max_day_mm = 18;
+  optional double sunshine_hours = 19;
+  optional double solar_kwh_m2 = 20;
+  optional double relative_humidity_mean_pct = 21;
+  optional double dew_point_mean_c = 22;
+  optional double pressure_msl_mean_hpa = 23;
+  optional double cloud_cover_mean_pct = 24;
+  optional double wind_speed_mean_kmh = 25;
+  optional double wind_gust_max_kmh = 26;
+  optional double wind_direction_prevailing_deg = 27;
+  repeated string dwd_station_ids = 28;
+  optional double max_station_distance_m = 29;
+}
+
+message GetHardinessZoneRequest {
+  double latitude = 1;
+  double longitude = 2;
+}
+
+message GetHardinessZoneResponse {
+  string cell_id = 1;
+  double grid_degrees = 2;
+  double center_latitude = 3;
+  double center_longitude = 4;
+  // available | no_coverage (the provider has no zone for this location)
+  string status = 5;
+  // USDA zone "1a".."13b".
+  optional string usda_zone = 6;
+  // Country-specific zone where the provider has one, e.g. "Z8b" for Germany.
+  optional string local_zone = 7;
+  string provider = 8;
+  string attribution = 9;
+  string fetched_at = 10; // ISO 8601 UTC
+  bool cached = 11;
+}
+
+message GetMonthlyWeatherResponse {
+  // Unset when no archive exists for the cell yet.
+  WeatherArchive archive = 1;
+  repeated MonthlyWeather months = 2;
+}

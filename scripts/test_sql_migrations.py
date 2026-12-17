@@ -28,7 +28,7 @@ def run_migrations(tmp_path, directory, exit_code=0):
     )
 
 
-@pytest.mark.parametrize("service", ["identity-service", "farm-service"])
+@pytest.mark.parametrize("service", ["identity-service", "farm-service", "analysis-service"])
 def test_all_service_migrations_are_passed_in_order(tmp_path, service):
     directory = ROOT / "services" / service / "migrations"
     result = run_migrations(tmp_path, directory)

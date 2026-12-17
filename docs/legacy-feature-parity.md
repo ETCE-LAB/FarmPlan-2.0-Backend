@@ -82,3 +82,17 @@ See [Catalog review follow-up](catalog/review-follow-up.md). No row above is mar
 - [ ] Demonstrate all user-visible and operator workflows in the new backend, including negative/security cases.
 - [ ] Run parity tests and relevant integration tests; record exact commands and results. Mocks do not prove real raster/database/provider integration.
 - [ ] Verify client compatibility and safe retirement of legacy routes. Only then mark migration complete in the [roadmap](roadmap.md).
+
+## Weather mapping — December 2026 (LEG-16, partial)
+
+- **Owner:** Analysis (`EnsureWeatherArchive`, `GetMonthlyWeather`), triggered by Farm through `farm_outbox` ([ADR 0010](decisions/0010-weather-archive-and-farm-outbox.md)).
+- **Covered:** historical Bright Sky/DWD weather for a Farm area, as monthly aggregates from 2010 onwards. Provider calls run server-side with timeouts, bounded retries, size limits and attribution, and Farm or user data never reaches the provider.
+- **Compatibility decision:** the legacy frontend called Bright Sky directly for its own views. The backend stores monthly climate statistics only, not hourly or forecast data. The exact frontend weather/climate outcomes still need the consumer audit before parity can be claimed.
+- **Not covered:** a Gateway route, Open-Meteo, soil (BGR ArcGIS) and geocoding (Nominatim).
+- **Tests:** `services/analysis-service/tests/*`, `services/farm-service/tests/test_farm_location_outbox.py`.
+
+## Hardiness mapping — December 2026 (related to LEG-09/LEG-10, not parity)
+
+- **Added:** each Field stores a single USDA and local hardiness zone at its representative point, from coords.zone, through Analysis `GetHardinessZone` ([ADR 0011](decisions/0011-field-hardiness-zone.md)).
+- **Not equivalent to LEG-09/LEG-10:** the legacy `POST /api/hardiness/field` sampled a configured GeoTIFF over the whole polygon, returning the dominant zone, percentage distribution, valid pixel count and temperature interval. None of that is reproduced, and coords.zone is a different, modelled data source. LEG-09/LEG-10 remain open until the GeoTIFF analysis is implemented, or until it is explicitly replaced by a documented compatibility decision.
+- **Tests:** `services/analysis-service/tests/test_analysis_hardiness.py`, `services/farm-service/tests/test_farm_field_hardiness.py`, `services/api-gateway/tests/test_fields.py`.

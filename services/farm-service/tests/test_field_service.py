@@ -113,6 +113,8 @@ def test_sql_adapter_transaction_control_and_bulk_rollback():
             self.fail_insert = False
             self.in_transaction = False
             self.rollbacks = 0
+            self.location = None
+            self.outbox = []
 
         @asynccontextmanager
         async def transaction(self):
@@ -131,16 +133,25 @@ def test_sql_adapter_transaction_control_and_bulk_rollback():
             assert self.in_transaction
             if "FROM farms" in query:
                 assert "FOR UPDATE" in query
+                if "location_lat" in query:
+                    lat, lon = self.location or (None, None)
+                    return {"boundary": None, "location_lat": lat, "location_lon": lon}
                 return {"data":{}} if args[1] == uuid.UUID(OWNER) else None
             item = self.fields.get(args[0])
             return {"data":json.dumps(item)} if item else None
 
         async def fetch(self,query,*args):
+            if "AS geometry" in query:
+                return [{"geometry":json.dumps(f["geometry"])} for f in self.fields.values()]
             return [{"data":json.dumps(f)} for f in self.fields.values()]
 
         async def execute(self,query,*args):
             assert self.in_transaction
-            if query.startswith("INSERT"):
+            if query.startswith("UPDATE farms"):
+                self.location = None if args[1] is None else (args[1], args[2])
+            elif query.startswith("INSERT INTO farm_outbox"):
+                self.outbox.append((args[2], json.loads(args[4])))
+            elif query.startswith("INSERT"):
                 if self.fail_insert and self.fields:
                     raise RuntimeError("synthetic database failure")
                 self.fields[args[0]] = json.loads(args[2])
@@ -167,9 +178,15 @@ def test_sql_adapter_transaction_control_and_bulk_rollback():
         with pytest.raises(RuntimeError):
             await call("bulk",batch)
         assert not pool.connection.fields and pool.connection.rollbacks == 1
+        assert not pool.connection.outbox
         pool.connection.fail_insert = False
         result = await call("bulk",batch)
         assert len(result["items"]) == 2
+        # Farm without boundary: its location follows the Fields, inside the same transaction.
+        assert [e for e in pool.connection.outbox if e[0] == "farm.location.changed"] == [
+            ("farm.location.changed", {"latitude": 50.005, "longitude": 10.005})]
+        # One hardiness lookup per new Field, in the same transaction.
+        assert [e[0] for e in pool.connection.outbox].count("field.location.changed") == 2
         before = deepcopy(pool.connection.fields)
         with pytest.raises(Failure):
             await call("bulk",{"items":[batch["items"][0],{"name":"invalid","geometry":None}]})

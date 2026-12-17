@@ -10,6 +10,7 @@ import grpc
 from farm.v1 import farm_pb2
 
 from .geometry import FIELD_KEYS, Invalid, bulk_items, field_data
+from .location import prepare_field_hardiness
 
 
 class Fields:
@@ -172,6 +173,7 @@ class Fields:
                             updatedAt=now,
                         )
                         items.append(item)
+                    lookups = [prepare_field_hardiness(item, existing) for item in items]
                     # Validate the entire batch before any mutation.
                     for item in items:
                         key = uuid.UUID(item["id"])
@@ -190,7 +192,14 @@ class Fields:
                                 farm,
                                 json.dumps(item),
                             )
+                    # Hardiness lookups commit with the Field change (transactional outbox).
+                    for item, point in zip(items, lookups):
+                        if point is not None:
+                            await self.enqueue_field_location(connection, uuid.UUID(item["id"]), point)
                     result = {"items": items} if operation == "bulk" else items[0]
+                if operation != "list" and operation != "get":
+                    # Same transaction as the Field change; no-op if the Farm has a boundary.
+                    await self.sync_location(connection, farm)
                 return farm_pb2.FieldResult(data_json=json.dumps(result))
         except Invalid as error:
             return await self.field_error(context, error)
