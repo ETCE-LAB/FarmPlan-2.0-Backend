@@ -47,10 +47,22 @@ class ShutdownRequested(Exception):
     pass
 
 
-def resolve_dataset_path(root: Path, relative: str) -> Path:
-    """Resolve a dataset file strictly inside the configured root (no traversal/symlink escape)."""
+UPLOAD_PREFIX = "uploads"
+
+
+def resolve_dataset_path(root: Path, relative: str, upload_root: Path | None = None) -> Path:
+    """Resolve a dataset file strictly inside its root (no traversal/symlink escape).
+
+    With a configured upload root, paths below `uploads/` resolve inside that writable,
+    service-owned area instead of the read-only dataset root.
+    """
     if not relative or relative.startswith(("/", "\\")) or ".." in Path(relative).parts:
         raise ValidationFailed("invalid_path", "dataset paths must be relative to the dataset root")
+    parts = Path(relative).parts
+    if upload_root is not None and parts[0] == UPLOAD_PREFIX:
+        if len(parts) < 2:
+            raise ValidationFailed("invalid_path", "upload paths must name a file")
+        root, relative = upload_root, str(Path(*parts[1:]))
     base = root.resolve()
     candidate = (base / relative).resolve()
     if base != candidate and base not in candidate.parents:
@@ -215,7 +227,7 @@ class ImportPipeline:
         updated, total = [], 0
         for role in self.adapter.roles:
             entry = self.files[role]
-            path = resolve_dataset_path(self.settings.dataset_root, entry["path"])
+            path = resolve_dataset_path(self.settings.dataset_root, entry["path"], self.settings.upload_root)
             sha, size, first = await asyncio.to_thread(file_digest, path)
             if entry.get("sha256") and entry["sha256"] != sha:
                 raise ValidationFailed("checksum_mismatch",
@@ -251,7 +263,7 @@ class ImportPipeline:
     # -------------------------------------------------------------- bronze
     async def bronze(self, role: str):
         stage = f"bronze:{role}"
-        path = resolve_dataset_path(self.settings.dataset_root, self.files[role]["path"])
+        path = resolve_dataset_path(self.settings.dataset_root, self.files[role]["path"], self.settings.upload_root)
         state = self.ctx.checkpoint.setdefault("bronze", {}).setdefault(role, {"position": 0})
         progress = Progress(stage)
         for key in ("read", "written", "unchanged", "failed"):

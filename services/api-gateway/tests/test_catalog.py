@@ -417,6 +417,73 @@ def test_version_diff_static_route_maps_typed_versions_counts_and_bounded_entrie
     assert paths.index("/api/v1/catalog/versions/diff") < paths.index("/api/v1/catalog/versions/{version}")
 
 
+# ----- import setup and uploads -----
+
+class UploadingCatalog(FakeCatalog):
+    def UploadDatasetFile(self, requests, timeout=None, metadata=None):
+        messages = list(requests)  # the real client consumes the stream the same way
+        self.calls.append(("UploadDatasetFile", messages, dict(metadata or ()), timeout))
+        if self.error is not None:
+            raise self.error
+        data = b"".join(m.chunk for m in messages[1:])
+        return catalog_pb2.DatasetUpload(upload_id="u1", adapter=messages[0].header.adapter,
+                                         role=messages[0].header.role, path="uploads/u1/summary.json",
+                                         sha256=hashlib.sha256(data).hexdigest(), size_bytes=len(data),
+                                         file_name=messages[0].header.file_name)
+
+
+@pytest.fixture
+def uploading(monkeypatch):
+    identity, catalog = Identity(), UploadingCatalog()
+    identity.role = "admin"
+    monkeypatch.setattr(gateway, "identity_client", identity)
+    monkeypatch.setattr(gateway, "catalog_client", catalog)
+    return TestClient(gateway.app), catalog
+
+
+def test_upload_streams_the_raw_body_in_bounded_messages(uploading, monkeypatch):
+    from farmplan_gateway.routes.v1 import catalog as routes
+    monkeypatch.setattr(routes, "UPLOAD_CHUNK_BYTES", 4)
+    client, catalog = uploading
+    payload = b'[{"id": 1}]'
+    response = client.put("/api/v1/catalog/uploads?adapter=trefle&role=summary&fileName=plants.json",
+                          headers={**HEADERS, "Content-Type": "application/json"}, content=payload)
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["sizeBytes"] == len(payload) and isinstance(body["sizeBytes"], int)
+    assert body["path"] == "uploads/u1/summary.json" and body["sha256"] == hashlib.sha256(payload).hexdigest()
+    method, messages, metadata, timeout = catalog.calls[-1]
+    header = messages[0].header
+    assert (header.adapter, header.role, header.file_name, header.size_bytes) == ("trefle", "summary", "plants.json",
+                                                                                   len(payload))
+    assert [len(m.chunk) for m in messages[1:]] == [4, 4, 3] and timeout == routes.UPLOAD_TIMEOUT_SECONDS
+    assert _claims(metadata[caller_context.METADATA_KEY])["role"] == "admin"
+
+
+def test_upload_requires_an_account_and_maps_catalog_errors(uploading):
+    client, catalog = uploading
+    url = "/api/v1/catalog/uploads?adapter=trefle&role=summary"
+    assert client.put(url, content=b"[]").status_code == 401
+    assert client.put("/api/v1/catalog/uploads?adapter=trefle", headers=HEADERS, content=b"[]").status_code == 422
+    catalog.error = Error(grpc.StatusCode.RESOURCE_EXHAUSTED, json.dumps({"reason": "upload_too_large"}))
+    assert client.put(url, headers=HEADERS, content=b"[]").status_code == 429
+    catalog.error = Error(grpc.StatusCode.PERMISSION_DENIED, json.dumps({"reason": "permission_denied"}))
+    assert client.put(url, headers=HEADERS, content=b"[]").status_code == 403
+
+
+def test_data_sources_return_sources_and_adapters(setup):
+    client, identity, catalog = setup
+    identity.role = "admin"
+    catalog.responses["ListDataSources"] = catalog_pb2.ListDataSourcesResponse(
+        sources=[catalog_pb2.DataSourceSummary(source=catalog_pb2.DataSource(code="trefle", name="Trefle"),
+                                               dataset_count=2, latest_dataset_status="imported")],
+        adapters=[catalog_pb2.DatasetAdapterInfo(name="trefle", roles=["summary", "detail"], file_format="json")])
+    body = client.get("/api/v1/catalog/data-sources", headers=HEADERS).json()
+    assert body["data"][0]["source"]["code"] == "trefle" and body["data"][0]["datasetCount"] == 2
+    assert body["adapters"] == [{"name": "trefle", "roles": ["summary", "detail"], "fileFormat": "json"}]
+    assert client.get("/api/v1/catalog/data-sources").status_code == 401
+
+
 # ----- end-to-end: Gateway -> real Catalog gRPC server -> PostgreSQL -----
 
 @pytest.fixture(scope="module")
@@ -444,10 +511,12 @@ def live_catalog(tmp_path_factory):
     threading.Thread(target=loop.run_forever, daemon=True).start()
     run = lambda coro: asyncio.run_coroutine_threadsafe(coro, loop).result(120)  # noqa: E731
     root = tmp_path_factory.mktemp("datasets")
+    upload_root = tmp_path_factory.mktemp("uploads")
     # Signed by the Gateway's secret, so the real verifier must accept the Gateway's contexts.
     os.environ.setdefault("INTERNAL_AUTH_SECRET", gateway.INTERNAL_AUTH_SECRET.decode())
     url = run(support.fresh_database("farmplan_catalog_test_gateway"))
-    settings = support.settings_for(url, root, INTERNAL_AUTH_SECRET=gateway.INTERNAL_AUTH_SECRET.decode())
+    settings = support.settings_for(url, root, INTERNAL_AUTH_SECRET=gateway.INTERNAL_AUTH_SECRET.decode(),
+                                    CATALOG_UPLOAD_ROOT=upload_root)
 
     async def start():
         pool = await db.create_pool(settings, role="service", min_size=1, max_size=4)
@@ -469,7 +538,9 @@ def live_catalog(tmp_path_factory):
 
     pool, server, port = run(start())
     channel = grpc.insecure_channel(f"127.0.0.1:{port}")
-    yield catalog_pb2_grpc.CatalogServiceStub(channel)
+    stub = catalog_pb2_grpc.CatalogServiceStub(channel)
+    stub.upload_root = upload_root
+    yield stub
     channel.close()
     run(server.stop(0))
     run(pool.close())
@@ -538,3 +609,44 @@ def test_end_to_end_published_read_models(monkeypatch, live_catalog):
     for path in ("overview", "completeness", "filter-options"):
         assert client.get("/api/v1/catalog/" + path + "?version=invalid").status_code == 422
         assert client.get("/api/v1/catalog/" + path + "?version=v9999").status_code == 404
+
+
+def test_end_to_end_upload_validate_and_import(monkeypatch, live_catalog, tmp_path):
+    """The GUI import flow through the real Gateway transport and Catalog gRPC server."""
+    from farmplan_gateway.routes.v1 import catalog as routes
+    sys.path.insert(0, str(ROOT / "services/catalog-service/tests"))
+    import support
+
+    identity = Identity()
+    identity.role = "admin"
+    monkeypatch.setattr(gateway, "identity_client", identity)
+    monkeypatch.setattr(gateway, "catalog_client", live_catalog)
+    monkeypatch.setattr(routes, "UPLOAD_CHUNK_BYTES", 1000)  # several gRPC messages per file
+    client = TestClient(gateway.app)
+    support.write_dataset(tmp_path, "upload", 2)
+    files = []
+    for role, name in (("summary", "plants.json"), ("detail", "plant_details.json")):
+        data = (tmp_path / "upload" / name).read_bytes()
+        response = client.put(f"/api/v1/catalog/uploads?adapter=trefle&role={role}&fileName={name}",
+                              headers=HEADERS, content=data)
+        assert response.status_code == 201, response.text
+        upload = response.json()
+        assert upload["sizeBytes"] == len(data) and upload["sha256"] == hashlib.sha256(data).hexdigest()
+        stored = live_catalog.upload_root / upload["uploadId"] / f"{role}.json"
+        assert stored.read_bytes() == data
+        files.append({"role": role, "path": upload["path"], "sha256": upload["sha256"],
+                      "sizeBytes": upload["sizeBytes"]})
+    sources = client.get("/api/v1/catalog/data-sources", headers=HEADERS).json()
+    assert any(s["source"]["code"] == "trefle" for s in sources["data"])
+    dataset = client.post("/api/v1/catalog/datasets", headers=HEADERS, json={
+        "source": "trefle", "adapter": "trefle", "name": "Uploaded through the Gateway", "versionLabel": "gw-upload",
+        "files": files, "redistributionAllowed": True})
+    assert dataset.status_code == 201, dataset.text
+    job = client.post(f"/api/v1/catalog/datasets/{dataset.json()['id']}/imports", headers=HEADERS,
+                      json={"skipPublish": True})
+    assert job.status_code == 202 and job.json()["options"]["skip_publish"] == "true"
+    listing = client.get("/api/v1/catalog/imports", headers=HEADERS).json()
+    assert job.json()["id"] in [j["id"] for j in listing["data"]]
+    identity.role = "user"
+    denied = client.put("/api/v1/catalog/uploads?adapter=trefle&role=summary", headers=HEADERS, content=b"[]")
+    assert denied.status_code == 403

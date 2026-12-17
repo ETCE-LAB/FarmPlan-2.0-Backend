@@ -6,7 +6,9 @@ authorization (owner, moderator, administrator). JSON uses camelCase. Lists retu
 `{"data": [...], "pagination": {"pageSize", "nextPageToken", "hasMore", "totalCount"?},
 "catalogVersion"}` with opaque cursor tokens.
 """
+import asyncio
 import json
+import os
 from typing import Annotated, Literal, Union
 
 from fastapi import Depends, HTTPException, Query, Request, Response
@@ -21,9 +23,14 @@ PREFIX = "/api/v1/catalog"
 INT64_FIELDS = {"totalCount", "sequence", "plantCount", "changedCount", "removedCount", "observationCount", "sizeBytes",
                 "recordsRead", "recordsWritten", "recordsUnchanged", "recordsFailed", "recordsTotal",
                 "stratumCount", "hardinessZoneCount", "heightKnownCount", "caloriesKnownCount", "knownCount",
-                "unknownCount", "usableCount", "incompleteCount", "addedCount", "provenanceOnlyCount"}
+                "unknownCount", "usableCount", "incompleteCount", "addedCount", "provenanceOnlyCount", "datasetCount"}
 VALUE_FIELDS = ("number", "text", "boolean", "texts", "integers")
 PropertyScalar = Union[bool, float, int, str, list[str], list[int]]
+# Uploads are streamed to Catalog in bounded gRPC messages (below its receive limit).
+UPLOAD_CHUNK_BYTES = 1024 * 1024
+UPLOAD_TIMEOUT_SECONDS = float(os.environ.get("CATALOG_UPLOAD_TIMEOUT_SECONDS", "3600"))
+# A stalled client fails the upload instead of holding a worker thread indefinitely.
+UPLOAD_IDLE_SECONDS = 120.0
 
 
 # ----- request models -----
@@ -434,6 +441,43 @@ def register(app, deps):
     async def get_reindex(job_id: str, user=Depends(caller)):
         return to_json(await call("GetReindexStatus", pb.GetJobRequest(job_id=job_id), user))
 
+    async def list_data_sources(user=Depends(caller)):
+        response = await call("ListDataSources", pb.ListDataSourcesRequest(), user)
+        body = to_json(response)
+        return {"data": body.get("sources", []), "adapters": body.get("adapters", [])}
+
+    async def upload_dataset_file(request: Request, user=Depends(caller),
+                                  adapter: str = Query(min_length=1, max_length=40),
+                                  role: str = Query(min_length=1, max_length=32),
+                                  fileName: str = Query("", max_length=255)):
+        """Stream one dataset file (raw request body) into the Catalog upload area."""
+        header = pb.UploadDatasetFileHeader(adapter=adapter, role=role, file_name=fileName)
+        length = request.headers.get("content-length")
+        if length is not None:
+            if not length.isdigit():
+                raise validation("Content-Length", "Content-Length must be a non-negative integer.")
+            header.size_bytes = int(length)
+        loop = asyncio.get_running_loop()
+        body = request.stream().__aiter__()
+
+        def messages():
+            # Consumed on a gRPC thread; each body chunk is awaited on the request's event loop.
+            yield pb.UploadDatasetFileRequest(header=header)
+            buffer = bytearray()
+            while True:
+                try:
+                    data = asyncio.run_coroutine_threadsafe(body.__anext__(), loop).result(UPLOAD_IDLE_SECONDS)
+                except StopAsyncIteration:
+                    break
+                buffer += data
+                while len(buffer) >= UPLOAD_CHUNK_BYTES:
+                    yield pb.UploadDatasetFileRequest(chunk=bytes(buffer[:UPLOAD_CHUNK_BYTES]))
+                    del buffer[:UPLOAD_CHUNK_BYTES]
+            if buffer:
+                yield pb.UploadDatasetFileRequest(chunk=bytes(buffer))
+
+        return to_json(await call("UploadDatasetFile", messages(), user, timeout=UPLOAD_TIMEOUT_SECONDS))
+
     # ----- contributions -----
 
     def plant_payload(body: PlantContribution):
@@ -526,6 +570,7 @@ def register(app, deps):
         ("/datasets/{dataset_id}/imports", start_import, "POST", 202),
         ("/imports", list_imports, "GET", 200), ("/imports/{job_id}", get_import, "GET", 200),
         ("/imports/{job_id}/cancel", cancel_import, "POST", 200),
+        ("/data-sources", list_data_sources, "GET", 200), ("/uploads", upload_dataset_file, "PUT", 201),
         ("/reindex", start_reindex, "POST", 202), ("/reindex/{job_id}", get_reindex, "GET", 200),
         ("/contributions", create_contribution, "POST", 201), ("/contributions", list_contributions, "GET", 200),
         ("/contributions/{contribution_id}", get_contribution, "GET", 200),

@@ -1,0 +1,25 @@
+meta {
+  name: Dataset upload requires admin role
+  type: http
+  seq: 29
+}
+
+put {
+  url: {{gateway_url}}/api/v1/catalog/uploads?adapter=trefle&role=summary&fileName=plants.json
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{user_token}}
+}
+
+body:json {
+  []
+}
+
+tests {
+  test("regular users cannot upload dataset files", function() {
+    expect(res.getStatus()).to.equal(403);
+  });
+}

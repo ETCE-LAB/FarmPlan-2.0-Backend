@@ -226,6 +226,22 @@ This record complements, and does not replace, the mandatory commit trailers and
 - **Gaps:** GitHub CI has not run. LEG-09/LEG-10 GeoTIFF parity is not provided.
 - **Human review:** pending.
 
+## 2026-12-17 — Catalog dataset uploads for the GUI import
+
+- **Model:** Anthropic Claude Opus 5.5
+- **Scope:**
+  - Contract: `ListDataSources` and client-streaming `UploadDatasetFile` in `catalog/v1/catalog.proto` (additive).
+  - Catalog: `uploads.py`, upload configuration in `config.py`, `uploads/` path resolution in `pipeline.py`, `ResourceExhausted` in `errors.py`, both RPCs in `service.py`, and `tests/test_uploads.py`.
+  - Gateway: `GET /catalog/data-sources` and streamed `PUT /catalog/uploads` in `routes/v1/catalog.py`, new tests and the live end-to-end upload test in `tests/test_catalog.py`.
+  - Configuration: `catalog_uploads` volume and upload variables in Compose, `.env.example` and the Catalog Dockerfile.
+  - Documentation: ADR 0012, Catalog API, pipeline and operations, two Bruno requests.
+- **Assistance:** analysed the catalog editor design (`Import data`, `Data sources`, `Import history`), designed the Catalog-owned upload boundary and implemented and tested it.
+- **Validation:**
+  - `python -m pytest -q` (repository root, Python 3.12 venv, disposable PostGIS 16 for Catalog/Farm/Analysis) passed 783 tests with no skips.
+  - `docker compose -f infra/compose.yaml config --quiet` passed; `git diff --check` passed.
+- **Gaps:** GitHub CI has not run. No live Compose run with a real ~1 GB Trefle upload; Bruno requests not executed. Upload retention/cleanup is not implemented.
+- **Human review:** pending.
+
 For commits containing Claude Opus 5.5 assistance, use `AI-Assisted: yes`, `AI-Model: Anthropic Claude Opus 5.5`, and `Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>`.
 
 For commits containing this model's assistance, use `AI-Assisted: yes`, `AI-Model: OpenAI GPT-6.1-Sol`, and `Co-authored-by: OpenAI GPT-6.1-Sol <openai-gpt-6.1-sol@contributors.invalid>`. The non-deliverable address identifies the model for provenance; it is not a verified provider account.

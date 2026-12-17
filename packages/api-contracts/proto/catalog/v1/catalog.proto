@@ -54,6 +54,13 @@ service CatalogService {
   rpc CancelDatasetImport(CancelJobRequest) returns (Job);
   rpc StartReindex(StartReindexRequest) returns (Job);
   rpc GetReindexStatus(GetJobRequest) returns (Job);
+  // Import setup: registered data sources with dataset counts, and the adapters with
+  // their required file roles.
+  rpc ListDataSources(ListDataSourcesRequest) returns (ListDataSourcesResponse);
+  // Streams one dataset file into the service-owned upload area. The first message
+  // must carry the header; every following message carries a chunk. The returned
+  // path, digest and size are then passed to RegisterDataset unchanged.
+  rpc UploadDatasetFile(stream UploadDatasetFileRequest) returns (DatasetUpload);
 
   // User contributions (plant data and site/soil uploads).
   rpc CreateContribution(CreateContributionRequest) returns (Contribution);
@@ -707,6 +714,51 @@ message ListJobsResponse {
   repeated Job jobs = 1;
   string next_page_token = 2;
   bool has_more = 3;
+}
+
+message DatasetAdapterInfo {
+  string name = 1;              // e.g. trefle | treeline
+  repeated string roles = 2;    // required file roles, e.g. summary, detail
+  string file_format = 3;       // json | csv
+}
+
+message DataSourceSummary {
+  DataSource source = 1;
+  int64 dataset_count = 2;
+  string latest_dataset_id = 3;
+  string latest_dataset_status = 4;   // registered | validated | imported | failed | retired
+  string latest_registered_at = 5;
+}
+
+message ListDataSourcesRequest {}
+
+message ListDataSourcesResponse {
+  repeated DataSourceSummary sources = 1;
+  repeated DatasetAdapterInfo adapters = 2;
+}
+
+message UploadDatasetFileHeader {
+  string adapter = 1;                // registered adapter name
+  string role = 2;                   // one of the adapter's file roles
+  string file_name = 3;              // original client file name, informational only
+  optional int64 size_bytes = 4;     // declared byte count; the upload fails on a mismatch
+}
+
+message UploadDatasetFileRequest {
+  oneof part {
+    UploadDatasetFileHeader header = 1;
+    bytes chunk = 2;
+  }
+}
+
+message DatasetUpload {
+  string upload_id = 1;
+  string adapter = 2;
+  string role = 3;
+  string path = 4;        // relative dataset path (uploads/<id>/<role>.<format>)
+  string sha256 = 5;
+  int64 size_bytes = 6;
+  string file_name = 7;
 }
 
 message StartReindexRequest {

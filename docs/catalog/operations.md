@@ -26,6 +26,10 @@ All settings are environment variables validated by `farmplan_catalog/config.py`
 | `CATALOG_SHUTDOWN_GRACE_SECONDS` | 15 | Graceful stop window |
 | `CATALOG_READINESS_INTERVAL_SECONDS` | 5 | Readiness probe interval (database reachable, schema installed; also refreshes version gauges) |
 | `CATALOG_DATASET_ROOT` | `/datasets` | Read-only dataset mount; registered paths are relative to it |
+| `CATALOG_UPLOAD_ROOT` | unset (uploads disabled) | Writable upload area; registered paths below `uploads/` resolve here. Compose: `/uploads` on volume `catalog_uploads` |
+| `CATALOG_UPLOAD_MAX_BYTES` | 2 GiB | Largest accepted upload |
+| `CATALOG_UPLOAD_TIMEOUT_SECONDS` | 3600 | Server-side upload deadline (the Gateway uses the same variable for its client deadline) |
+| `CATALOG_UPLOAD_MAX_CONCURRENT` | 2 | Concurrent uploads per process; more return 429 `upload_busy` |
 | `CATALOG_IMPORT_BATCH_SIZE` | 500 | Records per preparation checkpoint and final promotion sub-batch; final promotion is one transaction |
 | `CATALOG_IMPORT_MAX_FAILURE_RATIO` | 0.05 | Fail the import above this share of failed records |
 | `CATALOG_JOB_LEASE_SECONDS` / `CATALOG_JOB_MAX_ATTEMPTS` | 300 / 3 | Job lease and retry bound |
@@ -41,9 +45,9 @@ Compose-level variables in `.env.example`: `CATALOG_DB_NAME`, `CATALOG_DB_USER`,
 | --- | --- | --- |
 | `catalog-db-init` | one-off | `scripts/init_catalog_db.sh`: creates the role and database, revokes `PUBLIC`, enables `pg_trgm` (idempotent) |
 | `catalog-migrations` | one-off | Applies `services/catalog-service/migrations/*.sql` as the catalog role |
-| `catalog-service` | long-running | gRPC server; readiness requires schema marker `3` and a reachable database |
-| `catalog-worker` | long-running | Executes queued jobs; mounts datasets read-only |
-| `catalog-admin` | on demand (profile `catalog-admin`) | CLI; mounts datasets read-only |
+| `catalog-service` | long-running | gRPC server; readiness requires schema marker `3` and a reachable database; mounts `catalog_uploads` read-write |
+| `catalog-worker` | long-running | Executes queued jobs; mounts datasets and `catalog_uploads` read-only |
+| `catalog-admin` | on demand (profile `catalog-admin`) | CLI; mounts datasets and `catalog_uploads` read-only |
 
 The image `farmplan/catalog-service:dev` (`infra/docker/catalog-service.Dockerfile`) runs as `nobody` and contains no data.
 
@@ -80,6 +84,18 @@ The image `farmplan/catalog-service:dev` (`infra/docker/catalog-service.Dockerfi
 A dry run does not publish or mutate shared Silver. New public publication fails with `redistribution_not_allowed` unless both source and dataset permissions have been verified and recorded. Do not change permission flags merely to make an import pass. After genuine authorization, enqueue a new import/reprocess without `skipPublish`; a succeeded dry run is not resumed as a failed job.
 
 Alternatively, an admin can use REST: `POST /api/v1/catalog/datasets`, then `POST /api/v1/catalog/datasets/{id}/imports` with `{"skipPublish":true}`, then poll `GET /api/v1/catalog/imports/{id}`. File inputs accept optional `sha256` and `sizeBytes` expectations, including explicit size zero; supplied expectations are preserved through gRPC and checked on every attempt. Treeline CSV uses `adapter=treeline` and role `records`; see [its fixture contract](treeline-dataset.md).
+
+### Importing through the GUI or REST upload
+
+Administrators can upload files instead of placing them on the host ([ADR 0012](../decisions/0012-catalog-dataset-uploads.md)):
+
+1. `GET /api/v1/catalog/data-sources` lists the sources and the adapter roles (Trefle: `summary` = `plants.json`, `detail` = `plant_details.json`).
+2. `PUT /api/v1/catalog/uploads?adapter=trefle&role=summary&fileName=plants.json` with the file as the raw body (`curl -T plants.json …`), once per role. Each response contains `path`, `sha256` and `sizeBytes`.
+3. `POST /api/v1/catalog/datasets` with those three values per file.
+4. *Validate*: `POST /api/v1/catalog/datasets/{id}/imports` with `{"skipPublish": true}`; poll `GET /api/v1/catalog/imports/{jobId}`.
+5. *Import*: after a successful dry run and verified redistribution permission, `POST …/imports` with `{"reprocess": true}`.
+
+Uploads are not deleted automatically. Remove unused `uploads/<id>` directories from the `catalog_uploads` volume manually until a retention policy exists. A reverse proxy in front of the Gateway must accept bodies up to `CATALOG_UPLOAD_MAX_BYTES`.
 
 ## Upgrading an existing Catalog
 

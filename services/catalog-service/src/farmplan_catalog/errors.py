@@ -52,3 +52,8 @@ class PermissionDeniedError(CatalogError):
 class UnauthenticatedError(CatalogError):
     status = grpc.StatusCode.UNAUTHENTICATED
     reason = "unauthenticated"
+
+
+class ResourceExhausted(CatalogError):
+    status = grpc.StatusCode.RESOURCE_EXHAUSTED
+    reason = "resource_exhausted"

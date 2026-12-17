@@ -23,7 +23,7 @@ Imports never execute in an API request. HTTP/gRPC or the CLI enqueue `catalog_j
 
 ## File validation and adapters
 
-Files must be relative to `CATALOG_DATASET_ROOT`; traversal and symlink escapes are rejected. Optional expected SHA-256 and byte size supplied through REST/gRPC are retained, including an explicit zero size. Missing expectations are established by the first validation. Every resumed attempt and pre-promotion validation rehashes the files. A changed file requires a new dataset version, not reuse of an old checkpoint.
+Files must be relative to `CATALOG_DATASET_ROOT`; traversal and symlink escapes are rejected. With `CATALOG_UPLOAD_ROOT` configured, paths below `uploads/` resolve inside the upload area under the same rules; `UploadDatasetFile` only stages bytes there and never validates or imports them ([ADR 0012](../decisions/0012-catalog-dataset-uploads.md)). Optional expected SHA-256 and byte size supplied through REST/gRPC are retained, including an explicit zero size. Missing expectations are established by the first validation. Every resumed attempt and pre-promotion validation rehashes the files. A changed file requires a new dataset version, not reuse of an old checkpoint.
 
 Format checks use the registered streaming adapter. Trefle still requires a JSON-array root and pairs summary/detail records by `_list_id`; Treeline uses a UTF-8 CSV file with role `records`. See [Trefle](trefle-dataset.md) and [Treeline](treeline-dataset.md). Parsing and hashing occur outside DB transactions.
 

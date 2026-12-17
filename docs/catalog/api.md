@@ -53,6 +53,8 @@ All REST paths are prefixed with `/api/v1/catalog`.
 | `CancelDatasetImport` | `POST /imports/{id}/cancel` | Admin |
 | `StartReindex` | `POST /reindex` (202) | Admin; `mode=search|full` |
 | `GetReindexStatus` | `GET /reindex/{id}` | Admin |
+| `ListDataSources` | `GET /data-sources` | Admin; `{"data": [{source, datasetCount, latestDatasetId, latestDatasetStatus, latestRegisteredAt}], "adapters": [{name, roles, fileFormat}]}` |
+| `UploadDatasetFile` | `PUT /uploads?adapter=&role=&fileName=` (201) | Admin; client-streaming. Raw request body is the file; returns `uploadId`, `path`, `sha256`, `sizeBytes` for `POST /datasets`. See [ADR 0012](../decisions/0012-catalog-dataset-uploads.md) |
 | `CreateContribution` | `POST /contributions` (201) | `new_plant`, `add_property`, `correction`, `site_data` |
 | `ListContributions` | `GET /contributions` | `scope=mine|public|review_queue` |
 | `GetContribution` | `GET /contributions/{id}` | |

@@ -12,6 +12,8 @@ RUN python /app/generate_protos.py --proto-root /app/proto --output /app/generat
     health/v1/health.proto catalog/v1/catalog.proto
 COPY packages/observability/src/farmplan_observability /app/src/farmplan_observability
 COPY services/catalog-service/src/farmplan_catalog /app/src/farmplan_catalog
+# Writable upload area (CATALOG_UPLOAD_ROOT); a fresh named volume inherits this ownership.
+RUN mkdir -p /uploads && chown nobody /uploads && chmod 750 /uploads
 USER nobody
 EXPOSE 50051 9102
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=5 \
