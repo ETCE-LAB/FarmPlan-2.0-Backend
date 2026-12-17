@@ -172,7 +172,7 @@ async def test_farm_serve_shutdown_precedes_cleanup(monkeypatch, backend):
     assert pool.close.await_count == (1 if backend == "postgres" else 0)
 
 
-async def test_farm_real_postgres_requires_both_migrations_and_current_columns():
+async def test_farm_real_postgres_requires_all_migrations_and_current_columns():
     admin_url = os.getenv("FARM_TEST_DATABASE_URL") or os.getenv("IDENTITY_TEST_DATABASE_URL") or os.getenv("CATALOG_TEST_DATABASE_URL")
     if not admin_url:
         pytest.skip("A disposable FARM_TEST_DATABASE_URL or Identity/Catalog test server is required")
@@ -189,7 +189,7 @@ async def test_farm_real_postgres_requires_both_migrations_and_current_columns()
             await pool.execute(migration.read_text())
             report = await diagnostics.report()
             assert report.checks["database"].status == "ok"
-            assert report.status == ("ok" if index == 1 else "error")
+            assert report.status == ("ok" if index == len(migrations) - 1 else "error")
         await pool.execute("ALTER TABLE farms RENAME COLUMN owner_id TO missing_owner")
         report = await diagnostics.report()
         assert report.checks["database"].status == "ok"

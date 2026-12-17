@@ -189,6 +189,43 @@ This record complements, and does not replace, the mandatory commit trailers and
 - **Rollout and gaps:** rebuild Gateway, Identity, Farm and Catalog together. Old domain images without the additive diagnostics RPC yield `diagnostics_unsupported`, not a false ready result. Planning, Analysis and Media remain process-only placeholders. Full deployed-Compose acceptance, Bruno CLI, GitHub CI, worker progress monitoring and legacy parity are not claimed. Current running application containers were not restarted or changed; no branches, commits, pushes, tags, releases or deployments were performed.
 - **Human review:** pending; passing tests/builds do not establish the outstanding acceptance gates.
 
+## 2026-12-17 — Weather archive (Farm outbox → Analysis)
+
+- **AI-assisted:** yes.
+- **Provider/model:** Anthropic Claude Opus 5.5 (`claude-opus-5-5`), including a web-fetch subagent of the same model used to read the Bright Sky response.
+- **Scope:**
+  - Analysis: `packages/api-contracts/proto/analysis/v1/analysis.proto`, all of `services/analysis-service/` (migration, source, tests, README), `infra/docker/analysis-service.Dockerfile` and `scripts/init_analysis_db.sh`.
+  - Farm: `location.py`, `outbox_relay.py`, `caller_context.py`, migration `003_farm_location_outbox.sql`, and edits to `geometry.py`, `main.py`, `fields.py` and `health.py`.
+  - Farm tests: `test_farm_location_outbox.py`, plus adjustments to `test_field_service.py`, `test_farm_health.py` and `conftest.py`.
+  - Infrastructure: `infra/compose.yaml`, `infra/docker/farm-service.Dockerfile`, `.env.example`, the CI workflow and `scripts/test_sql_migrations.py`.
+  - Documentation: ADR 0010 and its index, architecture, roadmap, development, legacy parity (LEG-16), the documentation index, the Farm README and this record.
+- **Assistance:** inspected the Bright Sky OpenAPI and live responses, designed the grid deduplication and monthly aggregation, and implemented the Farm transactional outbox and relay, the Analysis service and worker, the tests and the documentation.
+- **Validation:**
+  - `python -m pytest -q` passed 751 tests with no skips, run in a Python 3.12 container with the CI requirements and a disposable PostGIS 16 database (`CATALOG_TEST_DATABASE_URL`).
+  - `docker compose -f infra/compose.yaml config --quiet` passed.
+  - An isolated live Compose run against the Bright Sky API passed (see `docs/development.md`).
+  - `git --no-pager diff --check` passed.
+- **Gaps:** GitHub CI has not run, and there is no Gateway route or Bruno request for weather reads.
+- **Human review:** pending.
+
+## 2026-12-17 — Field hardiness zone (coords.zone)
+
+- **AI-assisted:** yes.
+- **Provider/model:** Anthropic Claude Opus 5.5 (`claude-opus-5-5`).
+- **Scope:**
+  - Analysis: the `GetHardinessZone` RPC in `analysis.proto`, `coordszone.py`, the hardiness parts of `service.py`, `repository.py`, `config.py`, `grid.py` and `health.py`, migration `002_hardiness_zone.sql`, and `test_analysis_hardiness.py`.
+  - Farm: the Field hardiness logic in `location.py`, `fields.py` and `outbox_relay.py` (write-back, quota deferral, backfill), `test_farm_field_hardiness.py`, and adjustments to `test_farm_location_outbox.py` and `test_field_service.py`.
+  - Gateway: the `FieldResponse` properties and the new test in `test_fields.py`.
+  - Configuration: Compose and `.env.example`; `WEATHER_ALLOWED_SERVICES` was renamed to `ANALYSIS_ALLOWED_SERVICES`.
+  - Documentation: ADR 0011, the Analysis and Farm READMEs, architecture, roadmap, development and legacy parity.
+- **Assistance:** inspected the coords.zone API, pricing and terms (free tiers only, no paid calls), designed the per-cell cache and quota handling, and implemented and tested the end-to-end flow.
+- **Validation:**
+  - `python -m pytest -q` passed 766 tests with no skips (Python 3.12 container, disposable PostGIS 16).
+  - `docker compose -f infra/compose.yaml config --quiet` passed.
+  - An isolated live Compose run against coords.zone passed, using 2 provider lookups.
+- **Gaps:** GitHub CI has not run. LEG-09/LEG-10 GeoTIFF parity is not provided.
+- **Human review:** pending.
+
 For commits containing Claude Opus 5.5 assistance, use `AI-Assisted: yes`, `AI-Model: Anthropic Claude Opus 5.5`, and `Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>`.
 
 For commits containing this model's assistance, use `AI-Assisted: yes`, `AI-Model: OpenAI GPT-6.1-Sol`, and `Co-authored-by: OpenAI GPT-6.1-Sol <openai-gpt-6.1-sol@contributors.invalid>`. The non-deliverable address identifies the model for provenance; it is not a verified provider account.

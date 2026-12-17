@@ -2,6 +2,7 @@
 import math
 from pyproj import Geod
 from shapely.geometry import shape
+from shapely.ops import unary_union
 from shapely.geometry.polygon import orient
 from shapely.validation import explain_validity
 
@@ -45,6 +46,28 @@ def polygon(value, path="geometry", multi=False):
     if geom.is_empty or geom.area <= 0 or geom.bounds[2] - geom.bounds[0] >= 180:
         raise Invalid(path)
     return geom
+
+
+def location(boundary, field_geometries=()):
+    """Representative WGS84 point of a Farm as (latitude, longitude), or None.
+
+    Uses the Farm boundary, otherwise the union of independent Field geometries. The
+    centroid is computed in lon/lat degrees, which is accurate to well below the 0.25°
+    weather grid at Farm scale; if it falls outside a concave or multi-part shape, a
+    point guaranteed to lie inside is used instead. Rounded to 6 decimals (~0.1 m).
+    """
+    if boundary:
+        geom = polygon(boundary, "boundary")
+    elif field_geometries:
+        geom = unary_union([shape(g) for g in field_geometries])
+    else:
+        return None
+    if geom.is_empty:
+        return None
+    point = geom.centroid
+    if not geom.covers(point):
+        point = geom.representative_point()
+    return round(point.y, 6), round(point.x, 6)
 
 
 def metrics(geom):

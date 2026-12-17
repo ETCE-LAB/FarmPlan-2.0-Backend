@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[3]
 PROTO = ROOT / "packages/api-contracts/proto"
 GENERATED = ROOT / ".generated"
 GENERATED.mkdir(exist_ok=True)
-if protoc.main(["grpc_tools.protoc", f"-I{PROTO}", f"--python_out={GENERATED}", f"--grpc_python_out={GENERATED}", str(PROTO / "farm/v1/farm.proto"), str(PROTO / "health/v1/health.proto")]):
+if protoc.main(["grpc_tools.protoc", f"-I{PROTO}", f"--python_out={GENERATED}", f"--grpc_python_out={GENERATED}", str(PROTO / "farm/v1/farm.proto"), str(PROTO / "analysis/v1/analysis.proto"), str(PROTO / "health/v1/health.proto")]):
     raise RuntimeError("Farm contract generation failed")
 sys.path.insert(0, str(GENERATED))
 sys.path.insert(0, str(ROOT / "packages/observability/src"))

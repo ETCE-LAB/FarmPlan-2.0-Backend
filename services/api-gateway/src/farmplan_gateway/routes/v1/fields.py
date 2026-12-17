@@ -72,6 +72,11 @@ class FieldResponse(FieldCreate):
     areaM2: float
     netAreaM2: float
     perimeterM: float
+    # Read-only; maintained asynchronously by Farm from the Analysis hardiness lookup
+    # (coords.zone). Null status means a Field saved before the lookup existed.
+    hardinessZone: str | None = Field(default=None, description="USDA plant hardiness zone, e.g. 8b.")
+    localHardinessZone: str | None = Field(default=None, description="Country-specific zone where available, e.g. Z8b in Germany.")
+    hardinessZoneStatus: Literal["pending", "available", "unavailable", "failed"] | None = None
     createdAt: datetime
     updatedAt: datetime
 

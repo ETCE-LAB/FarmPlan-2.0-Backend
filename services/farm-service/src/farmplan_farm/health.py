@@ -6,8 +6,9 @@ from farmplan_observability import CheckResult, DiagnosticHealth
 SERVICE_NAME = farm_pb2.DESCRIPTOR.services_by_name["FarmService"].full_name
 PROBE_TIMEOUT = 0.3
 SCHEMA_QUERIES = (
-    "SELECT id, owner_id, data, created_at, updated_at FROM farms LIMIT 0",
+    "SELECT id, owner_id, data, created_at, updated_at, location_lat, location_lon FROM farms LIMIT 0",
     "SELECT id, farm_id, data FROM fields LIMIT 0",
+    "SELECT event_id, event_type, payload, status, attempts, lease_owner, lease_expires_at FROM farm_outbox LIMIT 0",
 )
 
 

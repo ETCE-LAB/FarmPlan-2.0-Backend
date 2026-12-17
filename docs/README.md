@@ -14,6 +14,7 @@ This documentation distinguishes the **current state**, verified against code an
 - [Architecture decisions](decisions/README.md)
 - [ADR 0001: service boundaries](decisions/0001-service-boundaries.md)
 - [Catalog Service](catalog/README.md): data model, import pipeline, API, operations, and benchmarks
+- [Analysis Service weather archive](../services/analysis-service/README.md): Farm location, outbox relay, grid deduplication, monthly DWD/Bright Sky aggregates ([ADR 0010](decisions/0010-weather-archive-and-farm-outbox.md))
 
 ## Task-specific agent skills
 

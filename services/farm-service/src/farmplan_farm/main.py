@@ -15,6 +15,7 @@ from grpc import aio
 from farm.v1 import farm_pb2, farm_pb2_grpc
 from .health import create_health
 from .fields import Fields
+from .location import FarmLocation
 from .geometry import Invalid, polygon, metrics
 
 
@@ -85,6 +86,8 @@ class JsonStore:
         seed = json.loads(Path(__file__).with_name("seed.json").read_text())
         self.rows = {}
         self.fields = {}
+        # Ephemeral development outbox: events are recorded but never delivered.
+        self.outbox = []
         self.lock = asyncio.Lock()
         for row in seed:
             row["id"] = uuid.UUID(row["id"])
@@ -96,7 +99,7 @@ class JsonStore:
             self.rows[row["id"]] = row
 
 
-class FarmService(Fields, farm_pb2_grpc.FarmServiceServicer):
+class FarmService(Fields, FarmLocation, farm_pb2_grpc.FarmServiceServicer):
     def __init__(self, pool):
         self.pool = pool
 
@@ -183,9 +186,15 @@ class FarmService(Fields, farm_pb2_grpc.FarmServiceServicer):
         if isinstance(self.pool, JsonStore):
             now = datetime.now(UTC)
             row = dict(id=farm, owner_id=owner, data=deepcopy(data), created_at=now, updated_at=now)
-            self.pool.rows[farm] = row
+            async with self.pool.lock:
+                self.pool.rows[farm] = row
+                await self.sync_location(None, farm)
         else:
-            row = await self.pool.fetchrow("INSERT INTO farms(id,owner_id,data) VALUES($1,$2,$3::jsonb) RETURNING *", farm, owner, json.dumps(data))
+            # The Farm and its location event commit atomically (transactional outbox).
+            async with self.pool.acquire() as connection:
+                async with connection.transaction():
+                    row = await connection.fetchrow("INSERT INTO farms(id,owner_id,data) VALUES($1,$2,$3::jsonb) RETURNING *", farm, owner, json.dumps(data))
+                    await self.sync_location(connection, farm)
         return farm_pb2.FarmResponse(farm=await self.record(row))
 
     async def UpdateFarm(self, request, context):
@@ -211,6 +220,8 @@ class FarmService(Fields, farm_pb2_grpc.FarmServiceServicer):
                 row["updated_at"] = datetime.now(UTC)
             else:
                 row = await connection.fetchrow("UPDATE farms SET data=data || $3::jsonb, updated_at=now() WHERE id=$1 AND owner_id=$2 RETURNING *", farm, owner, json.dumps(data))
+            if "boundary" in data:
+                await self.sync_location(connection, farm)
         return farm_pb2.FarmResponse(farm=await self.record(row))
 
     async def DeleteFarm(self, request, context):

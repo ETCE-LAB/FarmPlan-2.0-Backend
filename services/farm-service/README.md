@@ -34,7 +34,7 @@ All routes are under `/api/v1` and use direct camelCase resources, UUID identifi
 - `DELETE /fields/{id}`: empty 204; subsequent access returns 404.
 - `POST /farms/{farmId}/fields:bulk`: 201 `{items}`. Entire batch validates before mutation; SQL inserts share one transaction. No partial imports.
 
-Writable Field properties: required `name` (nonblank, up to 120 characters), `geometry` (Polygon); optional `excludedZones` (MultiPolygon|null), `soilType`/`cropType` (nonblank text up to 120 characters or null), `soilPh` (finite non-boolean number 0–14 or null), `irrigation` (`none|drip|sprinkler|flood|other`, default `none`), and `autoSpacing` (strict boolean, default false). Nullable properties default to null. Read-only properties: `id`, `farmId`, `createdAt`, `updatedAt`, `areaM2`, `netAreaM2`, `perimeterM`. Unknown/read-only input and empty PATCH receive 422.
+Writable Field properties: required `name` (nonblank, up to 120 characters), `geometry` (Polygon); optional `excludedZones` (MultiPolygon|null), `soilType`/`cropType` (nonblank text up to 120 characters or null), `soilPh` (finite non-boolean number 0–14 or null), `irrigation` (`none|drip|sprinkler|flood|other`, default `none`), and `autoSpacing` (strict boolean, default false). Nullable properties default to null. Read-only properties: `id`, `farmId`, `createdAt`, `updatedAt`, `areaM2`, `netAreaM2`, `perimeterM`, `hardinessZone`, `localHardinessZone`, `hardinessZoneStatus`. Unknown/read-only input and empty PATCH receive 422.
 
 ### Explicit bulk import formats
 
@@ -68,6 +68,16 @@ Apply `migrations/002_create_fields.sql` after 001 before starting the updated P
 
 Ownership is checked by Farm for all Field operations, including imports and ID-only access; foreign/missing resources return 404. The internal RPC trusts the gateway's Identity-verified `owner_id`, not HTTP input. Internal authenticated transport and membership beyond sole ownership remain production-hardening gaps; never expose internal gRPC publicly. No tokens, personal fixtures, or real farm exports are needed for these tests.
 
+## Computed location and outbox (weather archive)
+
+Migration `003_farm_location_outbox.sql` adds `farms.location_lat/location_lon` and `farm_outbox`. Every write that can move a Farm runs `sync_location` inside its locked transaction: Farm create/update and Field create/bulk/patch/delete. The location is the boundary centroid, or an interior point for concave or multi-part shapes. Without a boundary, the union of independent Fields is used. Values are WGS84 latitude/longitude rounded to 6 decimals. When the point changes, a `farm.location.changed` v1 event (`{"latitude","longitude"}`, no owner or name) is inserted in the same transaction. When a Farm loses its last geometry, the location is cleared and no event is written. JSON mode records events in the ephemeral `JsonStore.outbox` and never delivers them.
+
+`python -m farmplan_farm.outbox_relay` (Compose `farm-outbox-relay`) claims due events with `SKIP LOCKED` leases and calls Analysis `EnsureWeatherArchive` with a signed `farm-service` context. Events are marked `dispatched`; otherwise they are retried with exponential backoff from 30 s to at most 1 h. `INVALID_ARGUMENT`, unknown event types, or exhausting `FARM_OUTBOX_MAX_ATTEMPTS` (default 10) mark them `failed`. `last_error` is a sanitized code such as `rpc_unavailable`. Operators can re-queue with `UPDATE farm_outbox SET status='pending', attempts=0, next_attempt_at=now() WHERE status='failed';`. Delivery is at least once; Analysis is idempotent. See [ADR 0010](../../docs/decisions/0010-weather-archive-and-farm-outbox.md).
+
+### Field hardiness zone
+
+Fields carry the read-only properties `hardinessZone` (USDA, e.g. `8b`), `localHardinessZone` (e.g. `Z8b`) and `hardinessZoneStatus` (`pending|available|unavailable|failed`; `null` for Fields saved before this feature). Clients cannot write them (422). Create, bulk import and geometry changes that move the Field point reset them to `pending` and write `field.location.changed` in the same transaction. Other PATCHes keep them. The relay resolves the zone through Analysis `GetHardinessZone` and writes it back under the Farm-row lock, only if the Field still has the same point. A quota refusal defers the event until the provider reset without consuming attempts. Run `python -m farmplan_farm.outbox_relay backfill-hardiness [limit]` to queue lookups for older Fields. See [ADR 0011](../../docs/decisions/0011-field-hardiness-zone.md).
+
 ## Health and diagnostics
 
 The shared `DiagnosticHealth` registers standard `grpc.health.v1.Health` and
@@ -79,8 +89,8 @@ Field, or owner records or counts.
 
 In PostgreSQL mode, independent `database` (`SELECT 1`) and `schema` checks distinguish
 connectivity failure from missing migrations. The schema probe selects all required
-columns from `farms` and `fields` using `LIMIT 0`; it never scans user data. Apply
-both migrations before expecting readiness. Fixed string details are
+columns from `farms`, `fields` and `farm_outbox` using `LIMIT 0`; it never scans user data. Apply
+all migrations before expecting readiness. Fixed string details are
 `storageBackend=postgres` and `persistent=true`.
 
 JSON mode is explicitly **ephemeral**, with `storageBackend=json` and
